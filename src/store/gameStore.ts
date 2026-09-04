@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist, StateStorage, createJSONStorage } from "zustand/middleware";
 import { get, set, del } from "idb-keyval";
-import { GameState, AIConfig, HistoryEntry, EquipSlot, ActionStateChanges } from "../types/game";
+import { GameState, AIConfig, HistoryEntry, EquipSlot, ActionStateChanges, HistoryStateBadge } from "../types/game";
 import { 
   normalizeGameState, 
   applyStateChangesToGame, 
@@ -215,6 +215,146 @@ export const useGameStore = create<StoreState>()(
             }
           }
         });
+
+        // Diff and find state badges for immediate player feedback
+        const badges: HistoryStateBadge[] = [];
+
+        // HP diff
+        const oldHp = currentState.player.stats?.hp ?? 100;
+        const newHp = updated.player.stats?.hp ?? 100;
+        const maxHp = updated.player.stats?.maxHp || 100;
+        if (newHp < oldHp) {
+          badges.push({
+            type: "hp_loss",
+            label: `Здоровье ${newHp - oldHp} ОЗ (${newHp}/${maxHp})`,
+            diff: newHp - oldHp
+          });
+        } else if (newHp > oldHp) {
+          badges.push({
+            type: "hp_gain",
+            label: `Исцеление +${newHp - oldHp} ОЗ (${newHp}/${maxHp})`,
+            diff: `+${newHp - oldHp}`
+          });
+        }
+
+        // Mana diff
+        const oldMana = currentState.player.stats?.mana;
+        const newMana = updated.player.stats?.mana;
+        if (typeof oldMana === "number" && typeof newMana === "number") {
+          if (newMana < oldMana) {
+            badges.push({
+              type: "mana_loss",
+              label: `Мана ${newMana - oldMana}`,
+              diff: newMana - oldMana
+            });
+          } else if (newMana > oldMana) {
+            badges.push({
+              type: "mana_gain",
+              label: `Мана +${newMana - oldMana}`,
+              diff: `+${newMana - oldMana}`
+            });
+          }
+        }
+
+        // Stamina diff
+        const oldStamina = currentState.player.stats?.stamina;
+        const newStamina = updated.player.stats?.stamina;
+        if (typeof oldStamina === "number" && typeof newStamina === "number") {
+          if (newStamina < oldStamina) {
+            badges.push({
+              type: "stamina_loss",
+              label: `Выносливость ${newStamina - oldStamina}`,
+              diff: newStamina - oldStamina
+            });
+          } else if (newStamina > oldStamina) {
+            badges.push({
+              type: "stamina_gain",
+              label: `Выносливость +${newStamina - oldStamina}`,
+              diff: `+${newStamina - oldStamina}`
+            });
+          }
+        }
+
+        // Gold / Currency diff
+        const oldGold = currentState.player.stats?.gold ?? 0;
+        const newGold = updated.player.stats?.gold ?? 0;
+        if (newGold > oldGold) {
+          badges.push({
+            type: "gold_gain",
+            label: `Получено золото: +${newGold - oldGold}`,
+            diff: `+${newGold - oldGold}`
+          });
+        } else if (newGold < oldGold) {
+          badges.push({
+            type: "gold_loss",
+            label: `Потрачено золото: ${newGold - oldGold}`,
+            diff: newGold - oldGold
+          });
+        }
+
+        // Location move
+        if (currentState.player.locationId !== updated.player.locationId) {
+          const locName = updated.locations[updated.player.locationId]?.name || "Новая локация";
+          badges.push({
+            type: "location_move",
+            label: `Переход в локацию: ${locName}`
+          });
+        }
+
+        // Player statuses added
+        const oldStatuses = new Set(currentState.player.statuses || []);
+        const newStatuses = updated.player.statuses || [];
+        for (const st of newStatuses) {
+          if (!oldStatuses.has(st)) {
+            badges.push({
+              type: "status_gain",
+              label: `Статус: ${st}`
+            });
+          }
+        }
+        // Player statuses removed
+        const currentStatusSet = new Set(newStatuses);
+        for (const st of (currentState.player.statuses || [])) {
+          if (!currentStatusSet.has(st)) {
+            badges.push({
+              type: "status_loss",
+              label: `Снят статус: ${st}`
+            });
+          }
+        }
+
+        // Items added to inventory
+        if (Array.isArray(changes.itemsAddedToInventory)) {
+          for (const item of changes.itemsAddedToInventory) {
+            if (item && item.name) {
+              badges.push({
+                type: "item_gain",
+                label: `Получен предмет: ${item.name}`
+              });
+            }
+          }
+        }
+
+        // Items removed from inventory
+        if (Array.isArray(changes.itemsRemovedFromInventory)) {
+          for (const itemId of changes.itemsRemovedFromInventory) {
+            const oldItem = currentState.items[itemId];
+            const name = oldItem?.name || "Предмет";
+            badges.push({
+              type: "item_loss",
+              label: `Использован / утерян: ${name}`
+            });
+          }
+        }
+
+        // Attach badges to the most recent entry in updated.history or create / update stateBadges
+        if (badges.length > 0 && updated.history && updated.history.length > 0) {
+          const lastEntry = updated.history[updated.history.length - 1];
+          if (!lastEntry.stateBadges) {
+            lastEntry.stateBadges = [];
+          }
+          lastEntry.stateBadges.push(...badges);
+        }
 
         if (systemMessages.length > 0) {
           if (!updated.history) updated.history = [];

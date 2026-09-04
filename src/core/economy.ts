@@ -9,7 +9,8 @@ import {
   MacroeconomicEvent, 
   Item,
   Player,
-  Character
+  Character,
+  Location
 } from "../types/game";
 
 /**
@@ -724,7 +725,87 @@ export function ensureWorldEconomy(state: GameState): GameState {
     }
   });
 
+  // Re-align shops and NPCs to dedicated establishment locations if they exist
+  alignShopsAndNpcsToSpecificLocations(next);
+
   return next;
+}
+
+/**
+ * STRICT LOCATION REALIGNMENT GUARANTEE:
+ * Re-aligns shops and establishment-owner NPCs so that blacksmiths, banks, apothecaries, taverns
+ * are NEVER mistakenly attached to Gates/Streets when dedicated establishment locations exist.
+ */
+export function alignShopsAndNpcsToSpecificLocations(state: GameState): GameState {
+  if (!state || !state.locations || !state.economy || !state.economy.shops) return state;
+
+  const locations = Object.values(state.locations);
+  const shops = Object.values(state.economy.shops);
+  const characters = state.characters || {};
+
+  shops.forEach(shop => {
+    let targetLoc: Location | null = null;
+    const shopType = (shop.type || "").toLowerCase();
+    const shopName = (shop.name || "").toLowerCase();
+
+    // 1. Blacksmith / Forge Shop
+    if (shopType === "blacksmith" || shopName.includes("кузн") || shopName.includes("оружейн") || shopName.includes("коваль")) {
+      targetLoc = locations.find(l => {
+        const lName = (l.name || "").toLowerCase();
+        return (lName.includes("кузниц") || lName.includes("кузнечн") || lName.includes("коваль") || lName.includes("плавиль")) && !lName.includes("ворота");
+      }) || null;
+    }
+    // 2. Bank / Money Changer House
+    else if (shopType === "bank" || shopName.includes("банк") || shopName.includes("менял")) {
+      targetLoc = locations.find(l => {
+        const lName = (l.name || "").toLowerCase();
+        return (lName.includes("банк") || lName.includes("меняльн") || lName.includes("казначей")) && !lName.includes("ворота");
+      }) || null;
+    }
+    // 3. Apothecary / Herbalist
+    else if (shopType === "apothecary" || shopName.includes("трав") || shopName.includes("аптек") || shopName.includes("алхим")) {
+      targetLoc = locations.find(l => {
+        const lName = (l.name || "").toLowerCase();
+        return (lName.includes("травя") || lName.includes("аптек") || lName.includes("алхим") || lName.includes("зель")) && !lName.includes("ворота");
+      }) || null;
+    }
+    // 4. Tavern / Inn
+    else if (shopType === "tavern_inn" || shopName.includes("таверн") || shopName.includes("трактир") || shopName.includes("постоялый")) {
+      targetLoc = locations.find(l => {
+        const lName = (l.name || "").toLowerCase();
+        return (lName.includes("таверн") || lName.includes("трактир") || lName.includes("постоялый")) && !lName.includes("ворота");
+      }) || null;
+    }
+
+    if (targetLoc && targetLoc.id !== shop.locationId) {
+      const oldLocId = shop.locationId;
+      console.warn(`🔄 [SHOP REALIGNMENT] Moving shop "${shop.name}" from location "${state.locations[oldLocId]?.name || oldLocId}" -> dedicated establishment location "${targetLoc.name}" (${targetLoc.id}).`);
+
+      // Remove shopId from old location's shopIds array
+      if (state.locations[oldLocId] && Array.isArray(state.locations[oldLocId].shopIds)) {
+        state.locations[oldLocId].shopIds = state.locations[oldLocId].shopIds!.filter(id => id !== shop.id);
+      }
+
+      // Assign shop to target location
+      shop.locationId = targetLoc.id;
+      if (!targetLoc.shopIds) targetLoc.shopIds = [];
+      if (!targetLoc.shopIds.includes(shop.id)) {
+        targetLoc.shopIds.push(shop.id);
+      }
+      targetLoc.isCommercialEstablishment = true;
+
+      // Re-align owner NPC
+      if (shop.ownerCharacterId && characters[shop.ownerCharacterId]) {
+        const ownerNpc = characters[shop.ownerCharacterId];
+        ownerNpc.locationId = targetLoc.id;
+        ownerNpc.shopLocationId = targetLoc.id;
+        ownerNpc.isStreetVendor = false;
+        targetLoc.ownerCharacterId = ownerNpc.id;
+      }
+    }
+  });
+
+  return state;
 }
 
 /**

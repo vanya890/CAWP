@@ -47,6 +47,653 @@ export function normalizeEntityId(rawId: string, prefix: string): string {
 }
 
 /**
+ * Formats a raw race identifier or string into a clean, human-readable Russian race name.
+ * Strips technical prefixes like "race_", replaces delimiters, translates known technical keys,
+ * and filters out accidental narrative sentences or hallucinations into concise 1-2 word race titles.
+ */
+export function formatRaceDisplayName(rawRace?: string | null): string {
+  if (!rawRace || typeof rawRace !== "string") return "Человек";
+  let cleaned = rawRace.trim();
+  if (!cleaned) return "Человек";
+
+  // Remove technical prefixes like "race_", "race-", "races_", "race:"
+  cleaned = cleaned.replace(/^race[s]?[-_:]+/i, "").trim();
+  
+  // Replace underscores and multiple hyphens with spaces
+  cleaned = cleaned.replace(/[_-]+/g, " ").trim();
+
+  // Known dictionary mappings for standard technical terms
+  const lower = cleaned.toLowerCase();
+  const knownDict: Record<string, string> = {
+    "human": "Человек",
+    "humans": "Люди",
+    "человек": "Человек",
+    "люди": "Люди",
+    "elf": "Эльф",
+    "elves": "Эльфы",
+    "эльф": "Эльф",
+    "эльфы": "Эльфы",
+    "high elf": "Высший эльф",
+    "high_elf": "Высший эльф",
+    "dark elf": "Темный эльф",
+    "dark_elf": "Темный эльф",
+    "wood elf": "Лесной эльф",
+    "wood_elf": "Лесной эльф",
+    "dwarf": "Дворф",
+    "dwarves": "Дворфы",
+    "дворф": "Дворф",
+    "дворфы": "Дворфы",
+    "gnome": "Гном",
+    "gnomes": "Гномы",
+    "гном": "Гном",
+    "гномы": "Гномы",
+    "orc": "Орк",
+    "orcs": "Орки",
+    "орк": "Орк",
+    "орки": "Орки",
+    "goblin": "Гоблин",
+    "goblins": "Гоблины",
+    "гоблин": "Гоблин",
+    "гоблины": "Гоблины",
+    "cyborg": "Киборг",
+    "киборг": "Киборг",
+    "android": "Андроид",
+    "андроид": "Андроид",
+    "synth": "Синтет",
+    "синт": "Синтет",
+    "синтет": "Синтет",
+    "tiefling": "Тифлинг",
+    "тифлинг": "Тифлинг",
+    "dragonborn": "Драконид",
+    "драконид": "Драконид",
+    "undead": "Нежить",
+    "нежить": "Нежить",
+    "mutant": "Мутант",
+    "мутант": "Мутант",
+    "beastman": "Зверолюд",
+    "зверолюд": "Зверолюд",
+    "vampire": "Вампир",
+    "вампир": "Вампир"
+  };
+
+  if (knownDict[lower]) {
+    return knownDict[lower];
+  }
+
+  // Check if raw race contains an entire narrative sentence or backstory clause
+  const words = cleaned.split(/\s+/);
+  const narrativeIndicators = [
+    "был", "была", "были", "стал", "стала", "родился", "служил", "ищет", "продан", 
+    "продали", "сражается", "живет", "является", "находится", "теперь", "потом",
+    "was", "been", "born", "sold", "seeking", "trained", "fighting", "now"
+  ];
+  const hasNarrativeWords = narrativeIndicators.some(ind => lower.includes(ind));
+  const hasPunctuation = /[.,!?;:]/.test(cleaned);
+
+  if (words.length > 3 || cleaned.length > 30 || hasNarrativeWords || hasPunctuation) {
+    // Scan for any embedded known race keywords
+    for (const [key, val] of Object.entries(knownDict)) {
+      if (lower.includes(key)) {
+        return val;
+      }
+    }
+    return "Человек";
+  }
+
+  // Capitalize each word properly for clean short race names
+  return words
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
+/**
+ * Strict title and name sanitizer for relational database models.
+ * Enforces strict word count (e.g. max 4-6 words) and character boundaries (e.g. max 50-70 chars),
+ * strips accidental multi-paragraph/multi-sentence synopsis, collapses whitespace,
+ * and removes trailing punctuation.
+ */
+export function sanitizeTitleOrName(
+  val: any,
+  maxWords: number = 5,
+  maxChars: number = 60,
+  fallback: string = "Безымянная сущность"
+): string {
+  if (val === null || val === undefined) return fallback;
+  let str = String(val).trim();
+  if (!str) return fallback;
+
+  // 1. If text contains newlines (e.g. 10-line synopsis hallucinated into worldName), take the first meaningful line
+  const lines = str.split(/[\r\n]+/).map(l => l.trim()).filter(Boolean);
+  if (lines.length > 0) {
+    str = lines[0];
+  }
+
+  // 2. Collapse internal whitespace
+  str = str.replace(/\s+/g, " ").trim();
+
+  // 3. If there's an obvious title separator like ":", "—", "-", take the primary title part if long
+  if (str.length > maxChars || str.split(" ").length > maxWords) {
+    if (str.includes(":")) {
+      const parts = str.split(":");
+      const candidate = parts[0].trim();
+      if (candidate.length >= 2 && candidate.length <= maxChars && candidate.split(" ").length <= maxWords) {
+        str = candidate;
+      }
+    } else if (str.includes("—")) {
+      const parts = str.split("—");
+      const candidate = parts[0].trim();
+      if (candidate.length >= 2 && candidate.length <= maxChars && candidate.split(" ").length <= maxWords) {
+        str = candidate;
+      }
+    } else if (str.includes(" - ")) {
+      const parts = str.split(" - ");
+      const candidate = parts[0].trim();
+      if (candidate.length >= 2 && candidate.length <= maxChars && candidate.split(" ").length <= maxWords) {
+        str = candidate;
+      }
+    }
+  }
+
+  // 4. If string still contains full sentences, take the first sentence
+  const sentenceMatch = str.match(/^([^.!?]+)[.!?]/);
+  if (sentenceMatch && sentenceMatch[1] && sentenceMatch[1].trim().length >= 2) {
+    const firstSentence = sentenceMatch[1].trim();
+    if (firstSentence.split(" ").length <= maxWords + 2) {
+      str = firstSentence;
+    }
+  }
+
+  // 5. Enforce word count limit
+  const words = str.split(" ").filter(Boolean);
+  if (words.length > maxWords) {
+    str = words.slice(0, maxWords).join(" ");
+  }
+
+  // 6. Enforce character count limit
+  if (str.length > maxChars) {
+    str = str.slice(0, maxChars).trim();
+  }
+
+  // 7. Strip trailing commas, colons, semicolons, dashes, periods
+  str = str.replace(/[,:;\-—.\s]+$/, "").trim();
+
+  return str || fallback;
+}
+
+/**
+ * Humanizes a machine slug ID (e.g. 'megacorp_neon_samurais' -> 'Мегакорпорация Неоновых Самураев' / 'Neon Samurais Megacorp')
+ */
+export function humanizeSlug(rawSlug?: string, isRussian: boolean = true): string {
+  if (!rawSlug || typeof rawSlug !== "string") return isRussian ? "Неизвестный объект" : "Unknown Object";
+  
+  // Strip prefixes
+  let cleaned = rawSlug
+    .replace(/^(loc|faction|char|race|deity|item|quest|era|comm|shop|curr)_+/i, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+
+  if (!cleaned) return isRussian ? "Безымянный объект" : "Unnamed Entity";
+
+  // Common dictionary translation tokens for slugs
+  const dict: Record<string, string> = {
+    "megacorp": "Мегакорпорация",
+    "neon": "Неоновый",
+    "samurais": "Самураи",
+    "samurai": "Самурай",
+    "cyber": "Кибер",
+    "city": "Город",
+    "tower": "Башня",
+    "district": "Квартал",
+    "market": "Рынок",
+    "tavern": "Таверна",
+    "temple": "Храм",
+    "guild": "Гильдия",
+    "syndicate": "Синдикат",
+    "order": "Орден",
+    "plaza": "Площадь",
+    "dungeon": "Подземелье",
+    "ruins": "Руины",
+    "palace": "Дворец",
+    "harbor": "Гавань",
+    "gate": "Врата",
+    "alley": "Переулок",
+    "bar": "Бар",
+    "club": "Клуб",
+    "citadel": "Цитадель",
+    "fortress": "Крепость",
+    "laboratory": "Лаборатория",
+    "lab": "Лаборатория",
+    "vault": "Убежище",
+    "sanctuary": "Святилище",
+    "docks": "Доки",
+    "slums": "Трущобы",
+    "headquarters": "Штаб-квартира",
+    "hq": "Штаб-квартира",
+    "academy": "Академия",
+    "armory": "Оружейная"
+  };
+
+  const tokens = cleaned.split(/\s+/);
+  if (isRussian) {
+    const translated = tokens.map(t => dict[t.toLowerCase()] || t);
+    return translated
+      .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(" ");
+  }
+
+  return tokens
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
+/**
+ * Checks if a name is a lazy, degenerate single-word placeholder
+ * (e.g. "мегакорпорация", "город", "локация", "персонаж", "человек", "вещь", "предмет").
+ */
+export function isDegeneratePlaceholderName(name?: string): boolean {
+  if (!name || typeof name !== "string") return true;
+  const trimmed = name.trim().toLowerCase();
+  if (trimmed.length < 2) return true;
+
+  const genericTokens = new Set([
+    "мегакорпорация", "корпорация", "город", "локация", "место", "здание", "дом", "база",
+    "персонаж", "нпс", "человек", "житель", "непись", "существо", "монстр",
+    "фракция", "группировка", "организация", "гильдия",
+    "бог", "божество", "демиург", "дух",
+    "квест", "задание", "поручение", "миссия",
+    "предмет", "вещь", "лут", "артефакт", "оружие", "броня",
+    "эра", "эпоха", "период",
+    "термин", "понятие", "слово",
+    "city", "location", "place", "building", "character", "npc", "person", "human", "item", "thing", "quest", "faction", "god"
+  ]);
+
+  return genericTokens.has(trimmed);
+}
+
+/**
+ * Repairs degenerate / placeholder entities:
+ * 1. If name is a lazy 1-word generic noun while ID contains richer tokens, upgrades name to a distinct title.
+ * 2. Cleans whitespace, trims formatting, and sanitizes character limits. Never injects hardcoded canned templates.
+ */
+export function repairEntityIdentity(params: {
+  id?: string;
+  name?: string;
+  description?: string;
+  type: EntityType;
+  worldContext?: string;
+  worldName?: string;
+  isRussian?: boolean;
+}): { name: string; description: string } {
+  const { id = "", type, isRussian = true } = params;
+  let name = params.name ? String(params.name).trim() : "";
+  let description = params.description ? String(params.description).trim() : "";
+
+  // 1. Repair degenerate or lazy name
+  const isLazyName = !name || isDegeneratePlaceholderName(name);
+  if (isLazyName && id) {
+    const humanized = humanizeSlug(id, isRussian);
+    if (humanized && !isDegeneratePlaceholderName(humanized)) {
+      name = humanized;
+    }
+  }
+
+  if (!name) {
+    if (type === "location") name = isRussian ? "Локация" : "Location";
+    else if (type === "faction") name = isRussian ? "Фракция" : "Faction";
+    else if (type === "character") name = isRussian ? "Персонаж" : "Character";
+    else if (type === "deity") name = isRussian ? "Божество" : "Deity";
+    else if (type === "quest") name = isRussian ? "Поручение" : "Quest";
+    else if (type === "item") name = isRussian ? "Предмет" : "Item";
+    else name = isRussian ? "Сущность" : "Entity";
+  }
+
+  // Sanitize title length
+  name = sanitizeTitleOrName(name, 5, 60, name);
+
+  // Clean description whitespace without injecting fake boilerplate strings
+  if (description) {
+    description = description.replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
+  }
+
+  return { name, description };
+}
+
+/**
+ * Bidirectional phonetic transliteration for character and entity name matching
+ * (e.g. "Elena" <-> "Елена", "Marcus" <-> "Маркус", "Dmitry" <-> "Дмитрий", "Kael" <-> "Каэль")
+ */
+export function transliterateEnToRu(latin: string): string {
+  if (!latin) return "";
+  let str = latin.trim().toLowerCase();
+  
+  // Multi-char replacements
+  const multiMap: Array<[RegExp, string]> = [
+    [/shch/g, "щ"],
+    [/yo/g, "ё"],
+    [/zh/g, "ж"],
+    [/ch/g, "ч"],
+    [/sh/g, "ш"],
+    [/kh/g, "х"],
+    [/ts/g, "ц"],
+    [/th/g, "т"],
+    [/ph/g, "ф"],
+    [/yu/g, "ю"],
+    [/ya/g, "я"],
+    [/ye/g, "е"],
+    [/ae/g, "э"],
+    [/oe/g, "э"],
+    [/ck/g, "к"],
+    [/qu/g, "кв"],
+    [/ia/g, "ия"],
+    [/iy/g, "ий"],
+    [/ij/g, "ий"],
+    [/jj/g, "й"],
+  ];
+  for (const [pattern, repl] of multiMap) {
+    str = str.replace(pattern, repl);
+  }
+
+  const singleMap: Record<string, string> = {
+    a: "а", b: "б", c: "к", d: "д", e: "е", f: "ф", g: "г", h: "х",
+    i: "и", j: "й", k: "к", l: "л", m: "м", n: "н", o: "о", p: "п",
+    q: "к", r: "р", s: "с", t: "т", u: "у", v: "в", w: "в", x: "кс",
+    y: "ы", z: "з"
+  };
+
+  return str.split("").map(char => singleMap[char] || char).join("");
+}
+
+export function transliterateRuToEn(cyrillic: string): string {
+  if (!cyrillic) return "";
+  let str = cyrillic.trim().toLowerCase();
+
+  const multiMap: Array<[RegExp, string]> = [
+    [/щ/g, "shch"],
+    [/ё/g, "yo"],
+    [/ж/g, "zh"],
+    [/ч/g, "ch"],
+    [/ш/g, "sh"],
+    [/х/g, "kh"],
+    [/ц/g, "ts"],
+    [/ю/g, "yu"],
+    [/я/g, "ya"],
+    [/ий/g, "iy"],
+    [/ия/g, "ia"],
+    [/кс/g, "x"]
+  ];
+  for (const [pattern, repl] of multiMap) {
+    str = str.replace(pattern, repl);
+  }
+
+  const singleMap: Record<string, string> = {
+    а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", з: "z", и: "i",
+    й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r",
+    с: "s", т: "t", у: "u", ф: "f", ъ: "", ы: "y", ь: "", э: "e"
+  };
+
+  return str.split("").map(char => singleMap[char] || char).join("");
+}
+
+export function normalizeNameForMatching(name?: string): string {
+  if (!name || typeof name !== "string") return "";
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/^char_|^npc_|^guard_|^loc_|^item_/, "")
+    .replace(/[_\-–—]+/g, " ")
+    .replace(/[.,!?:;«»"'()]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Deep relational lookup to find an already existing character by ID, clean ID, exact name,
+ * transliterated name (English <-> Russian), or registered aliases.
+ */
+export function findMatchingExistingCharacter(
+  state: GameState,
+  candidate?: {
+    id?: string;
+    name?: string;
+    exists?: boolean;
+    existingCharacterId?: string;
+    locationId?: string;
+  }
+): Character | null {
+  if (!candidate || !state || !state.characters) return null;
+  const characters = Object.values(state.characters).filter((c): c is Character => Boolean(c && typeof c === "object"));
+
+  // 1. Explicit existingCharacterId
+  if (candidate.existingCharacterId && state.characters[candidate.existingCharacterId]) {
+    return state.characters[candidate.existingCharacterId];
+  }
+
+  const targetId = (candidate.id || "").trim().toLowerCase();
+  const cleanTargetId = targetId.replace(/^(char|npc|guard)_+/i, "");
+
+  // 2. Exact match by ID or clean ID
+  if (targetId) {
+    const idMatch = characters.find(c => {
+      const cId = (c.id || "").toLowerCase();
+      const cCleanId = cId.replace(/^(char|npc|guard)_+/i, "");
+      return cId === targetId || cCleanId === cleanTargetId || cId === `char_${cleanTargetId}`;
+    });
+    if (idMatch) return idMatch;
+  }
+
+  const rawCandidateName = (candidate.name || "").trim();
+  if (!rawCandidateName) return null;
+
+  const normCandidateName = normalizeNameForMatching(rawCandidateName);
+  const translitCandidateRu = transliterateEnToRu(normCandidateName);
+  const translitCandidateEn = transliterateRuToEn(normCandidateName);
+
+  // 3. Exact name match (case insensitive)
+  for (const c of characters) {
+    const normCName = normalizeNameForMatching(c.name);
+    if (normCName && normCName === normCandidateName) {
+      return c;
+    }
+  }
+
+  // 4. Transliterated match (e.g. candidate "Elena" <-> existing "Елена", or candidate "Маркус" <-> existing "Marcus")
+  for (const c of characters) {
+    const normCName = normalizeNameForMatching(c.name);
+    if (!normCName) continue;
+    const normCRu = transliterateEnToRu(normCName);
+    const normCEn = transliterateRuToEn(normCName);
+
+    if (
+      normCRu === translitCandidateRu ||
+      normCEn === translitCandidateEn ||
+      normCRu === normCandidateName ||
+      normCName === translitCandidateRu ||
+      normCEn === normCandidateName ||
+      normCName === translitCandidateEn
+    ) {
+      return c;
+    }
+  }
+
+  // 5. Check character aliases
+  for (const c of characters) {
+    if (Array.isArray(c.aliases)) {
+      for (const a of c.aliases) {
+        if (!a || !a.name) continue;
+        const normAlias = normalizeNameForMatching(a.name);
+        if (
+          normAlias === normCandidateName ||
+          transliterateEnToRu(normAlias) === translitCandidateRu
+        ) {
+          return c;
+        }
+      }
+    }
+  }
+
+  // 6. If candidate marked as exists: true, try fuzzy containment in current location
+  if (candidate.exists) {
+    const locId = candidate.locationId || state.player.locationId;
+    const localChars = characters.filter(c => c.locationId === locId && c.isAlive !== false);
+    for (const c of localChars) {
+      const normC = normalizeNameForMatching(c.name);
+      if (normC.includes(normCandidateName) || normCandidateName.includes(normC)) {
+        return c;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a character reference against state.characters by ID, name, or transliterated match.
+ */
+export function resolveCharacter(state: GameState, charOrId?: string): ResolvedEntityLink | null {
+  if (!charOrId) return null;
+  const match = findMatchingExistingCharacter(state, { id: charOrId, name: charOrId });
+  if (match) {
+    return {
+      id: match.id,
+      name: match.name
+    };
+  }
+  return null;
+}
+
+/**
+ * Ensures that all locations have 100% UNIQUE names across the game world.
+ * Automatically disambiguates duplicate or repeating names by appending contextual qualifiers,
+ * parent district tags, or sub-area titles.
+ */
+export function deduplicateLocationNames(
+  locations: Record<string, Location> | Location[],
+  isRussian: boolean = true
+): Record<string, Location> {
+  const result: Record<string, Location> = {};
+  const list: Location[] = Array.isArray(locations) ? locations : Object.values(locations || {});
+  
+  const nameOccurrences = new Map<string, number>();
+
+  list.forEach(loc => {
+    if (!loc || typeof loc !== "object") return;
+    const cleanName = sanitizeTitleOrName(loc.name, 5, 60, "Безымянная локация");
+    const lower = cleanName.toLowerCase();
+    
+    let finalName = cleanName;
+    const count = nameOccurrences.get(lower) || 0;
+    
+    if (count > 0) {
+      // Disambiguate duplicate name!
+      const idTokens = (loc.id || "").replace(/^loc_/, "").split(/[_-]+/).filter(Boolean);
+      const uniqueQualifier = idTokens.length > 1 ? humanizeSlug(idTokens.slice(1).join("_"), isRussian) : "";
+
+      if (uniqueQualifier && !cleanName.toLowerCase().includes(uniqueQualifier.toLowerCase())) {
+        finalName = `${cleanName} (${uniqueQualifier})`;
+      } else if (loc.atmosphere && loc.atmosphere.length > 3 && loc.atmosphere.length < 25) {
+        finalName = `${cleanName}: ${sanitizeTitleOrName(loc.atmosphere, 3, 30)}`;
+      } else {
+        const suffix = isRussian ? `(Сектор ${count + 1})` : `(Sector ${count + 1})`;
+        finalName = `${cleanName} ${suffix}`;
+      }
+      // Ensure length stays within limit
+      finalName = sanitizeTitleOrName(finalName, 6, 65, cleanName);
+    }
+    
+    nameOccurrences.set(lower, count + 1);
+
+    const { name: repairedName, description: repairedDesc } = repairEntityIdentity({
+      id: loc.id,
+      name: finalName,
+      description: loc.description,
+      type: "location",
+      isRussian
+    });
+
+    const finalLocId = loc.id || `loc_${Math.random().toString(36).slice(2, 8)}`;
+    result[finalLocId] = {
+      ...loc,
+      id: finalLocId,
+      name: repairedName,
+      description: repairedDesc
+    };
+  });
+
+  return result;
+}
+
+/**
+ * Robust sanitizer for character race.
+ * Separates accidental narrative/backstory hallucinations from the actual race classification.
+ */
+export function sanitizeRace(rawRace?: any, isEnglish = false): { cleanRace: string; extractedNarrative?: string } {
+  const defaultRace = isEnglish ? "Human" : "Человек";
+  if (!rawRace || typeof rawRace !== "string") {
+    return { cleanRace: defaultRace };
+  }
+
+  const str = rawRace.trim();
+  if (!str) return { cleanRace: defaultRace };
+
+  const clean = formatRaceDisplayName(str);
+  const words = str.split(/\s+/);
+  const hasNarrative = words.length > 3 || str.length > 30 || /[.,!?;:]/.test(str) || /был|продан|ищет|родился|служил|was|sold|born|seeking/i.test(str);
+
+  if (hasNarrative) {
+    const cleanedNarrative = str.replace(/^race[s]?[-_:]+/i, "").replace(/[_-]+/g, " ").trim();
+    return {
+      cleanRace: clean,
+      extractedNarrative: cleanedNarrative
+    };
+  }
+
+  return { cleanRace: clean };
+}
+
+/**
+ * Robust sanitizer for character gender.
+ * Guards against AI hallucinating combat classes (e.g. "Мощный боец...") into the gender field.
+ */
+export function sanitizeGender(rawGender?: any, isEnglish = false): { cleanGender: string; extractedArchetype?: string } {
+  const defaultMale = isEnglish ? "Male" : "Мужской";
+  const defaultFemale = isEnglish ? "Female" : "Женский";
+  const defaultNonBinary = isEnglish ? "Non-binary" : "Небинарный";
+  const defaultGenderless = isEnglish ? "Genderless" : "Бесполый";
+
+  if (!rawGender || typeof rawGender !== "string") {
+    return { cleanGender: defaultMale };
+  }
+
+  const str = rawGender.trim();
+  const lower = str.toLowerCase();
+
+  // Check for genuine gender matches
+  if (lower.includes("жен") || lower.includes("female") || lower.includes("girl") || lower.includes("woman") || lower.includes("девушка") || lower.includes("женщина")) {
+    return { cleanGender: defaultFemale };
+  }
+  if (lower.includes("муж") || lower.includes("male") || lower.includes("boy") || lower.includes("man") || lower.includes("парень") || lower.includes("мужчина")) {
+    return { cleanGender: defaultMale };
+  }
+  if (lower.includes("небинар") || lower.includes("non-binary") || lower.includes("nonbinary")) {
+    return { cleanGender: defaultNonBinary };
+  }
+  if (lower.includes("беспол") || lower.includes("genderless") || lower.includes("agender") || lower.includes("оно") || lower.includes("it")) {
+    return { cleanGender: defaultGenderless };
+  }
+
+  // If the string is a combat description, class, or sentence (e.g., "Мощный боец, специализирующийся на ближний бой")
+  const isCombatOrClass = str.length > 15 || /[.,!?;:]/.test(str) || /боец|воин|маг|лучник|убийца|плут|страж|fighter|warrior|mage|rogue/i.test(str);
+  if (isCombatOrClass) {
+    return {
+      cleanGender: defaultMale,
+      extractedArchetype: str
+    };
+  }
+
+  return { cleanGender: isEnglish ? str : "Мужской" };
+}
+
+/**
  * Resolves a race reference against state.lore.races by ID, name, or semantic match.
  * Guarantees that both Player and NPCs pointing to the same race lineage resolve to the exact same canonical ID.
  */
@@ -83,15 +730,15 @@ export function resolveRace(state: GameState, raceOrId?: string): ResolvedEntity
     const canonicalId = normalizeEntityId(match.id || match.name, "race");
     return {
       id: canonicalId,
-      name: match.name
+      name: formatRaceDisplayName(match.name)
     };
   }
 
-  // Fallback canonical ID
+  // Fallback canonical ID with user-friendly display name
   const fallbackId = normalizeEntityId(raceOrId, "race");
   return {
     id: fallbackId,
-    name: raceOrId
+    name: formatRaceDisplayName(raceOrId)
   };
 }
 
@@ -317,20 +964,28 @@ export function buildRelationalGraph(state: GameState): RelationalGraph {
   // 2. Index Locations
   Object.values(state.locations || {}).forEach((loc) => {
     if (!loc || !loc.id) return;
+    const cleanLocName = (loc.name && loc.name !== "p1" && !loc.name.startsWith("loc_auto_")) 
+      ? loc.name 
+      : (loc.id.replace(/^loc_auto_|^loc_/, "").replace(/_/g, " ") || "Локация");
+
+    const fallbackLocDesc = "Атмосферное и колоритное место, хранящее память о прошлых эпохах и неразгаданных тайнах этого мира.";
+
     const node: RelationalNode = {
       id: loc.id,
       type: "location",
-      name: loc.name || loc.id,
+      name: cleanLocName,
       categoryLabel: "Локация",
       description: `
-${loc.description || "Описание отсутствует."}
+${(loc.description && loc.description.trim().length > 0) ? loc.description : fallbackLocDesc}
 
 ${loc.preHistory ? `### История места и его возникновение\n${loc.preHistory}\n` : ""}
 ${loc.architecture ? `### Архитектура и материалы\n${loc.architecture}\n` : ""}
 ${loc.designDetails ? `### Дизайнерские детали и тайны\n${loc.designDetails}\n` : ""}
+${loc.atmosphere ? `### Атмосфера и окружение\n${loc.atmosphere}\n` : ""}
 ${loc.pointsOfInterest && loc.pointsOfInterest.length > 0 ? `### Точки Интереса\n${loc.pointsOfInterest.map(p => `- ${p}`).join("\n")}\n` : ""}
 `.trim(),
       attributes: {
+        "Атмосфера": loc.atmosphere || "Колоритная",
         "Погода": loc.weather || "Ясно",
         "Опасность": loc.dangerLevel || "Нормальный",
         "Безопасность": loc.securityLevel || "Охраняется"
@@ -925,11 +1580,15 @@ ${char.dialogueStyle ? `### Стиль Речи и Поведение\n${char.di
       type: "item",
       name: item.name || item.id,
       categoryLabel: "Предмет / Артефакт",
-      description: item.description || "Предмет в игре.",
+      description: `
+${item.description || "Предмет экипировки или инвентаря."}
+
+${item.lore ? `### История и происхождение\n${item.lore}\n` : ""}
+`.trim(),
       attributes: {
         "Тип": item.type || "misc",
-        "Слот": item.equipSlot || "—",
-        "Ценность": `${item.value || 0} монет`
+        "Слот": item.equipSlot || item.slot || "—",
+        "Ценность": `${item.value && item.value > 0 ? item.value : 10} монет`
       },
       outgoingLinks: [],
       incomingLinks: []
@@ -1329,6 +1988,157 @@ export function queryRelationalNode(state: GameState, query: string): Relational
   );
 
   return match || null;
+}
+
+/**
+ * STRICT SEPARATION GUARANTEE:
+ * Ensures location names NEVER match or collide with character names/NPC titles.
+ * Automatically renames locations that are incorrectly named after NPCs (e.g. "Браган" -> "Кузница «Браган»").
+ * Also links commercial establishments (blacksmith, alchemy, bank, tavern, shops) to owner NPCs and vice-versa.
+ */
+export function ensureLocationNpcNameSeparation(
+  locations: Record<string, Location>,
+  characters: Record<string, Character>,
+  isRussian: boolean = true
+): { locations: Record<string, Location>; characters: Record<string, Character> } {
+  if (!locations || typeof locations !== "object" || !characters || typeof characters !== "object") {
+    return { locations: locations || {}, characters: characters || {} };
+  }
+
+  const updatedLocations = { ...locations };
+  const updatedCharacters = { ...characters };
+
+  // Collect all NPC names (lowercase)
+  const npcNameMap = new Map<string, { charId: string; charName: string; occupation?: string; role?: string }>();
+  Object.values(updatedCharacters).forEach(char => {
+    if (!char || !char.name) return;
+    const cleanName = char.name.trim();
+    if (cleanName.length > 1) {
+      npcNameMap.set(cleanName.toLowerCase(), {
+        charId: char.id,
+        charName: cleanName,
+        occupation: char.occupation || char.role,
+        role: char.role
+      });
+    }
+  });
+
+  // Check every location
+  Object.keys(updatedLocations).forEach(locId => {
+    const loc = updatedLocations[locId];
+    if (!loc || !loc.name) return;
+
+    const locNameTrimmed = loc.name.trim();
+    const locNameLower = locNameTrimmed.toLowerCase();
+
+    // Check if location name is equal to an NPC's name or purely an NPC title like "Кузнец Торбин"
+    let matchingNpc = npcNameMap.get(locNameLower);
+
+    if (!matchingNpc) {
+      for (const [npcLower, npcData] of npcNameMap.entries()) {
+        if (
+          locNameLower === npcLower ||
+          locNameLower === `кузнец ${npcLower}` ||
+          locNameLower === `торговец ${npcLower}` ||
+          locNameLower === `банкир ${npcLower}` ||
+          locNameLower === `травник ${npcLower}` ||
+          locNameLower === `алхимик ${npcLower}` ||
+          locNameLower === `трактирщик ${npcLower}`
+        ) {
+          matchingNpc = npcData;
+          break;
+        }
+      }
+    }
+
+    if (matchingNpc) {
+      // FIX NAME COLLISION! Convert location name into a proper establishment/place title!
+      const occ = (matchingNpc.occupation || matchingNpc.role || "").toLowerCase();
+      let prefix = "Лавка";
+      if (occ.includes("кузнец") || occ.includes("коваль") || locNameLower.includes("кузнец")) {
+        prefix = "Кузница";
+      } else if (occ.includes("банк") || occ.includes("меняла") || locNameLower.includes("банкир")) {
+        prefix = "Банковский дом";
+      } else if (occ.includes("алхимик") || occ.includes("травник") || locNameLower.includes("травник")) {
+        prefix = "Алхимическая лавка";
+      } else if (occ.includes("трактир") || occ.includes("таверна") || occ.includes("повар")) {
+        prefix = "Таверна";
+      } else {
+        prefix = "Торговая лавка";
+      }
+
+      const newLocName = `${prefix} «${matchingNpc.charName}»`;
+      console.warn(`⚠️ [LOCATION-NPC NAME SEPARATION FIX] Location "${loc.name}" collided with NPC "${matchingNpc.charName}". Renaming location to "${newLocName}".`);
+      
+      updatedLocations[locId] = {
+        ...loc,
+        name: newLocName,
+        isCommercialEstablishment: true,
+        ownerCharacterId: matchingNpc.charId
+      };
+
+      // Also update character link
+      const charObj = updatedCharacters[matchingNpc.charId];
+      if (charObj) {
+        updatedCharacters[matchingNpc.charId] = {
+          ...charObj,
+          shopLocationId: locId,
+          locationId: locId,
+          isStreetVendor: false
+        };
+      }
+    }
+  });
+
+  return { locations: updatedLocations, characters: updatedCharacters };
+}
+
+/**
+ * Sanitizes suggested actions to guarantee:
+ * 1. "Направиться в / Перейти в" ONLY targets Location names, NOT NPC personal names.
+ * 2. If an action suggests approaching an NPC on the street/current location, it uses "Подойти к / Заговорить с [NPC]", NOT "Направиться к [NPC]".
+ */
+export function sanitizeSuggestedActions(
+  actions: string[],
+  locations: Record<string, Location>,
+  characters: Record<string, Character>
+): string[] {
+  if (!Array.isArray(actions) || actions.length === 0) return [];
+
+  const locNames = Object.values(locations || {}).map(l => ({ id: l.id, name: l.name, lower: l.name.toLowerCase() }));
+  const charNames = Object.values(characters || {}).map(c => ({ id: c.id, name: c.name, lower: c.name.toLowerCase(), shopLocId: c.shopLocationId }));
+
+  return actions.map(act => {
+    if (!act || typeof act !== "string") return act;
+
+    let cleanAct = act.trim();
+
+    // Check if phrase starts with "Направиться к" or "Перейти к" followed by an NPC name
+    const travelNpcMatch = cleanAct.match(/^(направиться|перейти|пойти|отправиться)\s+к\s+([^,.]+)/i);
+    if (travelNpcMatch) {
+      const verb = travelNpcMatch[1];
+      const targetName = travelNpcMatch[2].trim().toLowerCase();
+
+      // Find matching NPC
+      const matchedChar = charNames.find(c => c.lower === targetName || targetName.includes(c.lower));
+      if (matchedChar) {
+        // Check if NPC has an establishment location
+        const shopLoc = matchedChar.shopLocId ? locations[matchedChar.shopLocId] : null;
+        if (shopLoc) {
+          const newAct = `Направиться в ${shopLoc.name}`;
+          console.warn(`⚠️ [ACTION REWRITE] Rewrote travel action "${act}" -> "${newAct}" (targeting establishment location instead of NPC name).`);
+          return newAct;
+        } else {
+          // If NPC is on current street/location, rewrite as interaction "Подойти к..."
+          const newAct = `Подойти к ${matchedChar.name}`;
+          console.warn(`⚠️ [ACTION REWRITE] Rewrote travel action "${act}" -> "${newAct}" (changing 'travel to' into 'approach' NPC).`);
+          return newAct;
+        }
+      }
+    }
+
+    return cleanAct;
+  });
 }
 
 

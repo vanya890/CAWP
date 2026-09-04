@@ -17,7 +17,19 @@ import { sanitizeStateChanges } from "./sanitizer";
 import { autoEquipCharacterFromAppearance } from "./equipmentGenerator";
 import { validateAndEnforceWorldLore, validateLocationsAndPlayer } from "./validator";
 import { autoHealPlotHoles } from "./reconciler";
-import { resolveRace, resolveFaction, resolveDeity } from "./relational";
+import { 
+  resolveRace, 
+  resolveFaction, 
+  resolveDeity, 
+  formatRaceDisplayName, 
+  sanitizeRace, 
+  sanitizeGender,
+  sanitizeTitleOrName,
+  repairEntityIdentity,
+  deduplicateLocationNames,
+  ensureLocationNpcNameSeparation,
+  findMatchingExistingCharacter
+} from "./relational";
 import { 
   getCharacterActiveStatusEffects, 
   applyStatusEffectsTurnTick,
@@ -99,8 +111,8 @@ export function normalizeGameState(state: any): GameState | null {
     worldDate: lore.currentDate || {} as any
   };
 
-  // 2. Locations
-  const locations: Record<string, Location> = {};
+  // 2. Locations (Deduplicate names and repair degenerate placeholders)
+  let locations: Record<string, Location> = {};
   if (state.locations && typeof state.locations === "object") {
     for (const [id, loc] of Object.entries<any>(state.locations)) {
       if (loc && typeof loc === "object") {
@@ -108,13 +120,26 @@ export function normalizeGameState(state: any): GameState | null {
         const patronDeityResolved = resolveDeity(lookupContextState, loc.patronDeityId);
         const factionResolved = resolveFaction(lookupContextState, loc.factionId);
 
+        const cleanLocName = sanitizeTitleOrName(loc.name, 5, 60, "Безымянная локация");
+        const { name: repairedLocName, description: repairedLocDesc } = repairEntityIdentity({
+          id: loc.id || id,
+          name: cleanLocName,
+          description: loc.description,
+          type: "location",
+          worldName: lore.worldName,
+          isRussian: true
+        });
+
         locations[id] = {
           id: loc.id || id,
-          name: loc.name || "Безымянная локация",
-          description: loc.description || "",
+          name: repairedLocName,
+          description: repairedLocDesc,
           preHistory: loc.preHistory || "",
           architecture: loc.architecture || "",
           designDetails: loc.designDetails || "",
+          atmosphere: loc.atmosphere ? sanitizeTitleOrName(loc.atmosphere, 5, 60) : "",
+          pointsOfInterest: Array.isArray(loc.pointsOfInterest) ? loc.pointsOfInterest.map((p: any) => sanitizeTitleOrName(p, 6, 70)) : [],
+          weather: loc.weather ? sanitizeTitleOrName(loc.weather, 4, 50) : "Ясно",
           dominantRaceId: dominantRaceResolved ? dominantRaceResolved.id : undefined,
           patronDeityId: patronDeityResolved ? patronDeityResolved.id : undefined,
           factionId: factionResolved ? factionResolved.id : undefined,
@@ -129,15 +154,31 @@ export function normalizeGameState(state: any): GameState | null {
     }
   }
 
+  // Deduplicate all location names across the world
+  locations = deduplicateLocationNames(locations, true);
+
   // 3. Player normalization with canonical race and faction resolution
-  const playerRaceResolved = resolveRace(lookupContextState, rawPlayer.raceId || rawPlayer.race);
+  const { cleanRace: playerCleanRace, extractedNarrative: playerRaceNarrative } = sanitizeRace(rawPlayer.raceId || rawPlayer.race);
+  const { cleanGender: playerCleanGender, extractedArchetype: playerExtractedArchetype } = sanitizeGender(rawPlayer.gender);
+
+  const playerRaceResolved = resolveRace(lookupContextState, playerCleanRace);
   const playerFactionResolved = resolveFaction(lookupContextState, rawPlayer.factionId || rawPlayer.faction);
   const playerDeityResolved = resolveDeity(lookupContextState, rawPlayer.patronDeityId);
 
+  let playerDesc = rawPlayer.description || "";
+  if (playerRaceNarrative && !playerDesc.includes(playerRaceNarrative)) {
+    playerDesc = playerDesc ? `${playerDesc}\n${playerRaceNarrative}` : playerRaceNarrative;
+  }
+  if (playerExtractedArchetype && !playerDesc.includes(playerExtractedArchetype)) {
+    playerDesc = playerDesc ? `${playerDesc}\n${playerExtractedArchetype}` : playerExtractedArchetype;
+  }
+
+  const rawPlayerName = sanitizeTitleOrName(rawPlayer.name, 4, 50, "Главный герой");
+
   const player: Player = {
     id: rawPlayer.id || "player",
-    name: rawPlayer.name || "Главный герой",
-    gender: rawPlayer.gender || "Мужской",
+    name: rawPlayerName,
+    gender: playerCleanGender,
     bodyType: rawPlayer.bodyType || "Атлетическое",
     eyeColor: rawPlayer.eyeColor || "Серые",
     hairColor: rawPlayer.hairColor || "Темные",
@@ -145,13 +186,13 @@ export function normalizeGameState(state: any): GameState | null {
     clothing: rawPlayer.clothing || "Простая одежда",
     appearance: rawPlayer.appearance || "",
     booruTags: rawPlayer.booruTags || "",
-    race: playerRaceResolved ? playerRaceResolved.name : (rawPlayer.race || "Человек"),
+    race: playerRaceResolved ? playerRaceResolved.name : playerCleanRace,
     raceId: playerRaceResolved ? playerRaceResolved.id : undefined,
     subRaceId: rawPlayer.subRaceId,
     patronDeityId: playerDeityResolved ? playerDeityResolved.id : undefined,
-    description: rawPlayer.description || "",
+    description: playerDesc,
     stats: rawPlayer.stats && typeof rawPlayer.stats === "object" ? { ...rawPlayer.stats } : { hp: 100, maxHp: 100, stamina: 50 },
-    statuses: Array.isArray(rawPlayer.statuses) ? [...rawPlayer.statuses] : [],
+    statuses: Array.isArray(rawPlayer.statuses) ? rawPlayer.statuses.map((s: any) => sanitizeTitleOrName(s, 3, 40)) : [],
     statusEffects: getCharacterActiveStatusEffects(rawPlayer as Character),
     locationId: rawPlayer.locationId || "loc_start",
     contextMemory: rawPlayer.contextMemory || "",
@@ -190,34 +231,55 @@ export function normalizeGameState(state: any): GameState | null {
           ? player.locationId
           : (char.locationId && locations[char.locationId] ? char.locationId : safeStartLocId);
 
-        const charRaceResolved = resolveRace(lookupContextState, char.raceId || char.race);
+        const { cleanRace: charCleanRace, extractedNarrative: charRaceNarrative } = sanitizeRace(char.raceId || char.race);
+        const { cleanGender: charCleanGender, extractedArchetype: charExtractedArchetype } = sanitizeGender(char.gender);
+
+        const charRaceResolved = resolveRace(lookupContextState, charCleanRace);
         const charFactionResolved = resolveFaction(lookupContextState, char.factionId || char.faction);
         const charDeityResolved = resolveDeity(lookupContextState, char.patronDeityId);
 
+        const rawCharName = sanitizeTitleOrName(char.name, 4, 50, "Персонаж");
+        const { name: cleanCharName, description: cleanCharDesc } = repairEntityIdentity({
+          id: char.id || id,
+          name: rawCharName,
+          description: char.description,
+          type: "character",
+          worldName: lore.worldName,
+          isRussian: true
+        });
+
+        let finalCharDesc = cleanCharDesc;
+        if (charRaceNarrative && !finalCharDesc.includes(charRaceNarrative)) {
+          finalCharDesc = finalCharDesc ? `${finalCharDesc}\n${charRaceNarrative}` : charRaceNarrative;
+        }
+        if (charExtractedArchetype && !finalCharDesc.includes(charExtractedArchetype)) {
+          finalCharDesc = finalCharDesc ? `${finalCharDesc}\n${charExtractedArchetype}` : charExtractedArchetype;
+        }
+
         characters[id] = {
           id: char.id || id,
-          name: char.name || "Персонаж",
-          description: char.description || "",
-          race: charRaceResolved ? charRaceResolved.name : (char.race || "Человек"),
+          name: cleanCharName,
+          description: finalCharDesc,
+          race: charRaceResolved ? charRaceResolved.name : charCleanRace,
           raceId: charRaceResolved ? charRaceResolved.id : undefined,
           subRaceId: char.subRaceId,
           patronDeityId: charDeityResolved ? charDeityResolved.id : undefined,
           backstory: char.backstory || "",
           secretGoals: char.secretGoals || char.secretGoal || "",
           appearance: char.appearance || "",
-          gender: char.gender || "Мужской",
+          gender: charCleanGender,
           bodyType: char.bodyType || "Атлетическое",
           eyeColor: char.eyeColor || "Карие",
           hairColor: char.hairColor || "Черные",
           hairLength: char.hairLength || "Короткая",
           clothing: char.clothing || "Обычная одежда",
           booruTags: char.booruTags || "",
-          personalityArchetype: char.personalityArchetype || "",
+          personalityArchetype: char.personalityArchetype || (charExtractedArchetype || ""),
           dialogueStyle: char.dialogueStyle || "",
           faction: charFactionResolved ? charFactionResolved.name : (char.faction || ""),
           factionId: charFactionResolved ? charFactionResolved.id : undefined,
           stats: char.stats && typeof char.stats === "object" ? { ...char.stats } : { hp: 50 },
-          statuses: Array.isArray(char.statuses) ? [...char.statuses] : [],
+          statuses: Array.isArray(char.statuses) ? char.statuses.map((s: any) => sanitizeTitleOrName(s, 3, 40)) : [],
           statusEffects: getCharacterActiveStatusEffects(char),
           contextMemory: char.contextMemory || "",
           locationId: charLocId,
@@ -234,16 +296,27 @@ export function normalizeGameState(state: any): GameState | null {
     }
   }
 
-  // 5. Items
+  // 5. Items (Strict name sanitization and repair)
   const items: Record<string, Item> = {};
   if (state.items && typeof state.items === "object") {
     for (const [id, item] of Object.entries<any>(state.items)) {
       if (item && typeof item === "object") {
+        const itemId = item.id || id;
+        const rawItemName = sanitizeTitleOrName(item.name, 5, 60, "Предмет");
+        const { name: cleanItemName, description: cleanItemDesc } = repairEntityIdentity({
+          id: itemId,
+          name: rawItemName,
+          description: item.description,
+          type: "item",
+          worldName: lore.worldName,
+          isRussian: true
+        });
+
         items[id] = {
           ...item,
-          id: item.id || id,
-          name: item.name || "Предмет",
-          description: item.description || "",
+          id: itemId,
+          name: cleanItemName,
+          description: cleanItemDesc,
           type: item.type || "misc",
           equipSlot: item.equipSlot,
           effects: item.effects || {},
@@ -361,6 +434,14 @@ export function normalizeGameState(state: any): GameState | null {
   
   // 7. Ensure Living Relational World Economy & Multi-Currency Wallets
   const finalState = ensureWorldEconomy(healedState);
+
+  // 8. Strict separation check: Locations vs Character names
+  if (finalState && finalState.locations && finalState.characters) {
+    const separated = ensureLocationNpcNameSeparation(finalState.locations, finalState.characters, true);
+    finalState.locations = separated.locations;
+    finalState.characters = separated.characters;
+  }
+
   return finalState;
 }
 
@@ -376,18 +457,6 @@ export function detectAndMaterializeDialogueCharacters(
 ) {
   const curLoc = state.locations[targetLocId];
   const locName = curLoc?.name || "текущая локация";
-  const existingCharsHere = Object.values(state.characters).filter(
-    c => c && c.locationId === targetLocId && c.isAlive !== false
-  );
-
-  const isCharPresent = (nameOrId: string) => {
-    if (!nameOrId) return true;
-    const lower = nameOrId.toLowerCase().trim();
-    if (lower === "player" || lower === "игрок" || lower === state.player.name.toLowerCase()) return true;
-    return existingCharsHere.some(
-      c => c.id.toLowerCase() === lower || c.name.toLowerCase() === lower || c.name.toLowerCase().includes(lower)
-    );
-  };
 
   // 1. Process structured dialogue blocks
   if (Array.isArray(narrativeBlocks)) {
@@ -397,142 +466,30 @@ export function detectAndMaterializeDialogueCharacters(
         const speakerName = (block.speakerName || block.speaker || block.character || block.name || "").trim();
         const speakerId = block.speakerId || block.id;
         
-        if (speakerName && !isCharPresent(speakerName)) {
-          const charId = speakerId || `npc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          const isFemale = /женщ|девушк|дама|госпожа|трактирщиц|колдунь|жриц/i.test(speakerName);
-          const newChar: Character = {
-            id: charId,
-            name: speakerName,
-            description: `Собеседник, встреченный в локации "${locName}". Ведет активный диалог с героем.`,
-            race: "Человек",
-            gender: isFemale ? "Женский" : "Мужской",
-            clothing: "Одежда горожанина",
-            appearance: `Внимательный взгляд, выразительные манеры речи.`,
-            stats: { hp: 50, maxHp: 50 },
-            statuses: ["В диалоге"],
-            locationId: targetLocId,
-            isAlive: true,
-            contextMemory: `Ведет беседу с персонажем ${state.player.name}.`
-          };
-          autoEquipCharacterFromAppearance(newChar, state.items);
-          state.characters[charId] = newChar;
-          existingCharsHere.push(newChar);
+        if (speakerName) {
+          const matched = findMatchingExistingCharacter(state, { id: speakerId, name: speakerName });
+          if (matched) {
+            // Relocate existing character to current scene
+            matched.locationId = targetLocId;
+            matched.isAlive = true;
+          }
         }
       }
     }
   }
 
-  // 2. Process guard encounters mentioned in narrative (surrounding, escorting, arresting)
-  if (narrative && /(?:страж(?:а|и|ник|ники|ников|ам|ами|ах)?|караул|конвой|гвардейцы|патруль)/i.test(narrative)) {
-    const hasGuard = existingCharsHere.some(c => /страж|караул|конвой|гвардей/i.test(c.name));
-    if (!hasGuard) {
-      const isSurrounding = /(?:окруж|кольц|обнаж|держат|прегражд|схвати|взяли\s+под\s+стражу|конвоир)/i.test(narrative);
-      const guardId = `guard_${targetLocId}_${Math.random().toString(36).slice(2, 6)}`;
-      const guardName = /окруж|кольц|толп/i.test(narrative)
-        ? "Городские стражники"
-        : /город/i.test(locName)
-          ? "Городской стражник"
-          : "Стражник караула";
-
-      const guard: Character = {
-        id: guardId,
-        name: guardName,
-        description: `Вооруженная стража порядка, контролирующая обстановку в локации "${locName}".`,
-        race: "Человек",
-        gender: "Мужской",
-        clothing: "Кольчужный доспех стражи, гербовая накидка, стальной шлем",
-        appearance: "Суровое лицо воина, оружие наготове, тяжелая уверенная поступь.",
-        stats: { hp: 60, maxHp: 60, armor: 4 },
-        statuses: isSurrounding ? ["Окружают героя", "Оружие наготове"] : ["Настороже"],
-        faction: "Городская стража",
-        locationId: targetLocId,
-        isAlive: true,
-        contextMemory: `Контролирует персонажа ${state.player.name} в локации ${locName}.`
-      };
-      autoEquipCharacterFromAppearance(guard, state.items);
-      state.characters[guardId] = guard;
-      existingCharsHere.push(guard);
-    }
-
-    // Check if Captain or Sergeant is also explicitly mentioned
-    if (/(?:капитан|сержант|командир|офицер|начальник\s+караула)/i.test(narrative)) {
-      const hasCaptain = existingCharsHere.some(c => /капитан|сержант|командир/i.test(c.name));
-      if (!hasCaptain) {
-        const capId = `cap_${targetLocId}_${Math.random().toString(36).slice(2, 6)}`;
-        const cap: Character = {
-          id: capId,
-          name: "Капитан стражи",
-          description: `Опытный командир караула в начищенных латах с властным командным голосом.`,
-          race: "Человек",
-          gender: "Мужской",
-          clothing: "Стальной пластинчатый доспех с золоченой гравировкой, алый плащ",
-          appearance: "Шрам через бровь, цепкий взгляд командира, тяжелая стальная рукавица.",
-          stats: { hp: 80, maxHp: 80, armor: 6, attack: 14 },
-          statuses: ["Командует стражей"],
-          faction: "Городская стража",
-          locationId: targetLocId,
-          isAlive: true,
-          contextMemory: `Отдает приказы страже относительно ${state.player.name}.`
-        };
-        autoEquipCharacterFromAppearance(cap, state.items);
-        state.characters[capId] = cap;
-        existingCharsHere.push(cap);
-      }
-    }
-  }
-
-  // 3. Process narrative dialogue lines and speaker tags
+  // 2. Process narrative dialogue speaker tags (e.g., "Имя: «...»")
   if (narrative) {
-    // 3a. Format: "Имя/Титул: «...»" or "Имя: \"...\"" or "Имя: — ..."
     const colonDialogueRegex = /(?:^|\n)\s*([А-ЯЁ][а-яёA-ZА-ЯЁ\s]{2,25})\s*:\s*[«"“—\-]/gm;
     let match: RegExpExecArray | null;
     while ((match = colonDialogueRegex.exec(narrative)) !== null) {
       const detectedName = match[1].trim();
-      if (detectedName && !isCharPresent(detectedName) && !/вы|игрок|ведущий|гм|мастер/i.test(detectedName)) {
-        const charId = `npc_detected_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const isFemale = /женщ|девушк|дама|госпожа|трактирщиц/i.test(detectedName);
-        const detectedChar: Character = {
-          id: charId,
-          name: detectedName,
-          description: `Действующее лицо сцены в локации "${locName}".`,
-          race: "Человек",
-          gender: isFemale ? "Женский" : "Мужской",
-          clothing: "Походная одежда",
-          stats: { hp: 50, maxHp: 50 },
-          statuses: ["В диалоге"],
-          locationId: targetLocId,
-          isAlive: true,
-          contextMemory: `Участвует в разговоре в локации ${locName}.`
-        };
-        autoEquipCharacterFromAppearance(detectedChar, state.items);
-        state.characters[charId] = detectedChar;
-        existingCharsHere.push(detectedChar);
-      }
-    }
-
-    // 3b. Format: "— Реплика, — (сказал/ответил/усмехнулся/крикнул) Имя/Персонаж."
-    const speechSpeechRegex = /(?:—|[«"“])[^»"”\n]+(?:[»"”])?\s*,\s*—\s*(?:сказал|произнес|ответил|спросил|усмехнулся|крикнул|скомандовал|прошептал|заявил|вставил|прорычал)\s+([А-ЯЁ][а-яёA-ZА-ЯЁ\s]{2,25}?)(?=[,\.\n!?;]|—)/gm;
-    while ((match = speechSpeechRegex.exec(narrative)) !== null) {
-      const detectedName = match[1].trim();
-      if (detectedName && !isCharPresent(detectedName) && !/вы|игрок|он|она|они/i.test(detectedName)) {
-        const capitalized = detectedName.charAt(0).toUpperCase() + detectedName.slice(1);
-        const charId = `npc_speech_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const detectedChar: Character = {
-          id: charId,
-          name: capitalized,
-          description: `Собеседник, участвующий в разговоре в локации "${locName}".`,
-          race: "Человек",
-          gender: /женщ|девушк|дама/i.test(capitalized) ? "Женский" : "Мужской",
-          clothing: "Походная одежда",
-          stats: { hp: 50, maxHp: 50 },
-          statuses: ["В диалоге"],
-          locationId: targetLocId,
-          isAlive: true,
-          contextMemory: `Ведет разговор с ${state.player.name}.`
-        };
-        autoEquipCharacterFromAppearance(detectedChar, state.items);
-        state.characters[charId] = detectedChar;
-        existingCharsHere.push(detectedChar);
+      if (detectedName && !/вы|игрок|ведущий|гм|мастер/i.test(detectedName)) {
+        const matched = findMatchingExistingCharacter(state, { name: detectedName });
+        if (matched) {
+          matched.locationId = targetLocId;
+          matched.isAlive = true;
+        }
       }
     }
   }

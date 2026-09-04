@@ -17,7 +17,11 @@ import {
   Info,
   Crosshair,
   Maximize2,
-  EyeOff
+  EyeOff,
+  Building2,
+  History,
+  Wind,
+  Landmark
 } from "lucide-react";
 import { cn } from "../utils/cn";
 
@@ -585,12 +589,72 @@ export default function MiniMapModal({
                 </div>
               )}
 
+              {selectedLoc.atmosphere && (
+                <div className="bg-purple-950/20 border border-purple-800/30 p-2.5 rounded-xl text-xs text-purple-300 flex items-center gap-2">
+                  <Wind className="w-4 h-4 text-purple-400 shrink-0" />
+                  <span>Атмосфера: {selectedLoc.atmosphere}</span>
+                </div>
+              )}
+
               <div className="space-y-1">
                 <div className="text-[11px] uppercase font-bold text-stone-500">Описание:</div>
                 <p className="text-xs text-stone-300 font-serif leading-relaxed">
                   {selectedLoc.description}
                 </p>
               </div>
+
+              {selectedLoc.preHistory && (
+                <div className="space-y-1 pt-2 border-t border-stone-800/60">
+                  <div className="text-[11px] uppercase font-bold text-stone-500 flex items-center gap-1">
+                    <History className="w-3.5 h-3.5 text-amber-400" />
+                    История и происхождение:
+                  </div>
+                  <p className="text-xs text-stone-300 font-serif leading-relaxed">
+                    {selectedLoc.preHistory}
+                  </p>
+                </div>
+              )}
+
+              {selectedLoc.architecture && (
+                <div className="space-y-1 pt-2 border-t border-stone-800/60">
+                  <div className="text-[11px] uppercase font-bold text-stone-500 flex items-center gap-1">
+                    <Building2 className="w-3.5 h-3.5 text-cyan-400" />
+                    Архитектура и материалы:
+                  </div>
+                  <p className="text-xs text-stone-300 font-serif leading-relaxed">
+                    {selectedLoc.architecture}
+                  </p>
+                </div>
+              )}
+
+              {selectedLoc.designDetails && (
+                <div className="space-y-1 pt-2 border-t border-stone-800/60">
+                  <div className="text-[11px] uppercase font-bold text-stone-500 flex items-center gap-1">
+                    <Landmark className="w-3.5 h-3.5 text-teal-400" />
+                    Особенности и секреты:
+                  </div>
+                  <p className="text-xs text-stone-300 font-serif leading-relaxed">
+                    {selectedLoc.designDetails}
+                  </p>
+                </div>
+              )}
+
+              {Array.isArray(selectedLoc.pointsOfInterest) && selectedLoc.pointsOfInterest.length > 0 && (
+                <div className="space-y-1 pt-2 border-t border-stone-800/60">
+                  <div className="text-[11px] uppercase font-bold text-stone-500 flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-rose-400" />
+                    Точки интереса:
+                  </div>
+                  <ul className="space-y-1 text-xs text-stone-400">
+                    {selectedLoc.pointsOfInterest.map((poi, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <span className="text-rose-400">•</span>
+                        <span>{poi}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {selectedLoc.laws && selectedLoc.laws.length > 0 && (
                 <div className="space-y-1 pt-2 border-t border-stone-800/60">

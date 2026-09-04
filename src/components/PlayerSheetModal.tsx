@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Player, Item, Equipment, EquipSlot, GameState } from "../types/game";
 import { WalletDisplay } from "./WalletDisplay";
+import { formatRaceDisplayName } from "../core/relational";
 import { 
   User, 
   Package, 
@@ -189,34 +190,48 @@ export default function PlayerSheetModal({
               )}
 
               {/* Detailed Physical Aesthetics Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-[#141418] border border-stone-800">
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Раса:</div>
-                  <div className="text-xs font-serif font-semibold text-rose-300">{player.race || "Человек"}</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-[#141418] border border-stone-800 min-w-0">
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Раса:</div>
+                  <div className="text-xs font-serif font-semibold text-rose-300 break-words line-clamp-2" title={formatRaceDisplayName(player.race)}>
+                    {formatRaceDisplayName(player.race)}
+                  </div>
                 </div>
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Пол:</div>
-                  <div className="text-xs font-serif font-semibold text-white">{player.gender || "Мужской"}</div>
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Пол:</div>
+                  <div className="text-xs font-serif font-semibold text-white break-words line-clamp-2" title={player.gender || "Мужской"}>
+                    {player.gender || "Мужской"}
+                  </div>
                 </div>
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Телосложение:</div>
-                  <div className="text-xs font-serif font-semibold text-white">{player.bodyType || "Атлетическое"}</div>
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Телосложение:</div>
+                  <div className="text-xs font-serif font-semibold text-white break-words line-clamp-2" title={player.bodyType || "Атлетическое"}>
+                    {player.bodyType || "Атлетическое"}
+                  </div>
                 </div>
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Цвет глаз:</div>
-                  <div className="text-xs font-serif font-semibold text-amber-400">{player.eyeColor || "Серые"}</div>
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Цвет глаз:</div>
+                  <div className="text-xs font-serif font-semibold text-amber-400 break-words line-clamp-2" title={player.eyeColor || "Серые"}>
+                    {player.eyeColor || "Серые"}
+                  </div>
                 </div>
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Цвет волос:</div>
-                  <div className="text-xs font-serif font-semibold text-indigo-300">{player.hairColor || "Темные"}</div>
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Цвет волос:</div>
+                  <div className="text-xs font-serif font-semibold text-indigo-300 break-words line-clamp-2" title={player.hairColor || "Темные"}>
+                    {player.hairColor || "Темные"}
+                  </div>
                 </div>
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Длина волос:</div>
-                  <div className="text-xs font-serif font-semibold text-stone-300">{player.hairLength || "Короткая стрижка"}</div>
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Длина волос:</div>
+                  <div className="text-xs font-serif font-semibold text-stone-300 break-words line-clamp-2" title={player.hairLength || "Короткая стрижка"}>
+                    {player.hairLength || "Короткая стрижка"}
+                  </div>
                 </div>
-                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 col-span-2">
-                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Одеяние / Экипировка:</div>
-                  <div className="text-xs font-serif font-semibold text-emerald-400 break-words leading-relaxed" title={player.clothing}>{player.clothing || "Простая одежда"}</div>
+                <div className="space-y-0.5 bg-[#101014] p-2.5 rounded-lg border border-stone-900/60 col-span-2 min-w-0 overflow-hidden">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider truncate">Одеяние / Экипировка:</div>
+                  <div className="text-xs font-serif font-semibold text-emerald-400 break-words leading-relaxed line-clamp-2" title={player.clothing}>
+                    {player.clothing || "Простая одежда"}
+                  </div>
                 </div>
               </div>
 

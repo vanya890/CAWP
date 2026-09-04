@@ -10,7 +10,7 @@ import {
   getPlayerInventory,
   getEquippedItems
 } from "../core/relational";
-import { Item, Character } from "../types/game";
+import { Item, Character, HistoryEntry } from "../types/game";
 import WorldLoreModal from "./WorldLoreModal";
 import RelationalWikiModal from "./RelationalWikiModal";
 import MiniMapModal from "./MiniMapModal";
@@ -69,8 +69,15 @@ import {
   Edit2,
   Wand2,
   X,
-  Pencil
+  Pencil,
+  HeartCrack,
+  PackagePlus,
+  PackageMinus,
+  CheckCircle2,
+  Zap,
+  Info
 } from "lucide-react";
+import { AiResponseInspectorModal } from "./AiResponseInspectorModal";
 import { cn } from "../utils/cn";
 
 interface Props {
@@ -106,6 +113,7 @@ export default function GameUI({ onNavigate }: Props) {
   const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [isAiEditing, setIsAiEditing] = useState(false);
   const [editingMode, setEditingMode] = useState<"manual" | "ai">("manual");
+  const [inspectingEntry, setInspectingEntry] = useState<HistoryEntry | null>(null);
 
   // Progressive background enrichment queue
   const [enrichingEntity, setEnrichingEntity] = useState<{ id: string; type: "character" | "faction" | "location" | "lore"; name: string } | null>(null);
@@ -315,6 +323,10 @@ export default function GameUI({ onNavigate }: Props) {
             }
             if (data.architecture) loc.architecture = loc.architecture || data.architecture;
             if (data.designDetails) loc.designDetails = loc.designDetails || data.designDetails;
+            if (data.atmosphere) loc.atmosphere = loc.atmosphere || data.atmosphere;
+            if (Array.isArray(data.pointsOfInterest) && data.pointsOfInterest.length > 0) {
+              loc.pointsOfInterest = Array.from(new Set([...(loc.pointsOfInterest || []), ...data.pointsOfInterest]));
+            }
             loc.isEnriched = true;
           }
         } else if (enrichingEntity.type === "faction") {
@@ -489,7 +501,9 @@ export default function GameUI({ onNavigate }: Props) {
         timestamp: Date.now(),
         hiddenRolls: result.hiddenRolls,
         locationName: curLoc.name,
-        npcAutonomousActions: result.stateChanges?.npcAutonomousActions
+        npcAutonomousActions: result.stateChanges?.npcAutonomousActions,
+        rawAiResponse: result,
+        unusedFields: result._unusedFields
       });
 
       // Update suggested actions
@@ -568,7 +582,9 @@ export default function GameUI({ onNavigate }: Props) {
         timestamp: Date.now(),
         hiddenRolls: result.hiddenRolls,
         locationName: curLoc.name,
-        npcAutonomousActions: result.stateChanges?.npcAutonomousActions
+        npcAutonomousActions: result.stateChanges?.npcAutonomousActions,
+        rawAiResponse: result,
+        unusedFields: result._unusedFields
       });
 
       // Update suggested actions
@@ -1134,6 +1150,16 @@ export default function GameUI({ onNavigate }: Props) {
                         </span>
                       )}
                       <button
+                        onClick={() => setInspectingEntry(entry)}
+                        className="text-stone-500 hover:text-amber-300 transition-colors flex items-center gap-1 relative"
+                        title="Информация об ответе ИИ (JSON-структура)"
+                      >
+                        <Info className="w-3.5 h-3.5" />
+                        {(entry.unusedFields && entry.unusedFields.length > 0) && (
+                          <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" title="Обнаружены неиспользованные поля!" />
+                        )}
+                      </button>
+                      <button
                         onClick={() => {
                           setEditingEntryIdx(idx);
                           setEditingEntryText(entry.content);
@@ -1278,56 +1304,47 @@ export default function GameUI({ onNavigate }: Props) {
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {entry.narrativeBlocks && entry.narrativeBlocks.length > 0 ? (
-                        <div className="space-y-3 font-serif text-sm md:text-base leading-relaxed">
-                          {entry.narrativeBlocks.map((block, bIdx) => {
-                            if (block.type === "dialogue") {
-                              const speaker = block.speakerId ? gameState.characters[block.speakerId] : null;
-                              const sName = speaker?.name || block.speakerName || "Неизвестный";
-                              return (
-                                <div key={bIdx} className="bg-indigo-950/20 border-l-2 border-indigo-500 pl-3 py-1">
-                                  <span className="font-bold text-indigo-300">{sName}: </span>
-                                  <span className="italic text-indigo-100">"{block.text}"</span>
-                                </div>
-                              );
-                            } else if (block.type === "action") {
-                              return (
-                                <div key={bIdx} className="text-stone-400 italic">
-                                  <HighlightedText 
-                                    text={block.text} 
-                                    gameState={gameState} 
-                                    onInspectNpc={(npcId) => {
-                                      if (gameState.characters[npcId]) setSelectedNpcId(npcId);
-                                    }}
-                                    onInspectLocation={() => setShowMapModal(true)}
-                                  />
-                                </div>
-                              );
-                            } else {
-                              return (
-                                <div key={bIdx} className="text-stone-300">
-                                  <HighlightedText 
-                                    text={block.text} 
-                                    gameState={gameState} 
-                                    onInspectNpc={(npcId) => {
-                                      if (gameState.characters[npcId]) setSelectedNpcId(npcId);
-                                    }}
-                                    onInspectLocation={() => setShowMapModal(true)}
-                                  />
-                                </div>
-                              );
-                            }
+                      {/* Main Narrative Content (Filtered against literal false/true garbage) */}
+                      {(() => {
+                        const isBadText = (str?: string) => {
+                          if (!str || typeof str !== "string") return true;
+                          const l = str.trim().toLowerCase();
+                          return ["false", "true", "null", "undefined", "none", "n/a"].includes(l);
+                        };
+                        const narrativeText = !isBadText(entry.content) 
+                          ? entry.content 
+                          : (!isBadText(entry.rawAiResponse?.narrative) ? entry.rawAiResponse?.narrative : "");
+                        
+                        if (!narrativeText) return null;
+
+                        return (
+                          <div className="font-serif text-sm md:text-base leading-relaxed text-stone-200">
+                            <HighlightedText 
+                              text={narrativeText} 
+                              gameState={gameState} 
+                              onInspectNpc={(npcId) => {
+                                if (gameState.characters[npcId]) setSelectedNpcId(npcId);
+                              }}
+                              onInspectLocation={() => setShowMapModal(true)}
+                            />
+                          </div>
+                        );
+                      })()}
+
+                      {/* Structured Dialogue Blocks (Rendered as Quote Cards if present and valid) */}
+                      {entry.narrativeBlocks && entry.narrativeBlocks.filter(b => b.type === "dialogue" && b.text && !["false", "true", "null", "undefined"].includes(String(b.text).trim().toLowerCase())).length > 0 && (
+                        <div className="space-y-2 mt-2 pt-2 border-t border-indigo-900/40 font-serif text-sm md:text-base leading-relaxed">
+                          {entry.narrativeBlocks.filter(b => b.type === "dialogue" && b.text && !["false", "true", "null", "undefined"].includes(String(b.text).trim().toLowerCase())).map((block, bIdx) => {
+                            const speaker = block.speakerId ? gameState.characters[block.speakerId] : null;
+                            const sName = speaker?.name || block.speakerName || "Персонаж";
+                            return (
+                              <div key={bIdx} className="bg-indigo-950/30 border-l-2 border-indigo-400 pl-3 py-1.5 rounded-r-lg">
+                                <span className="font-bold text-indigo-300">{sName}: </span>
+                                <span className="italic text-indigo-100">"{block.text}"</span>
+                              </div>
+                            );
                           })}
                         </div>
-                      ) : (
-                        <HighlightedText 
-                          text={entry.content} 
-                          gameState={gameState} 
-                          onInspectNpc={(npcId) => {
-                            if (gameState.characters[npcId]) setSelectedNpcId(npcId);
-                          }}
-                          onInspectLocation={() => setShowMapModal(true)}
-                        />
                       )}
                       
                       {entry.npcAutonomousActions && entry.npcAutonomousActions.length > 0 && (
@@ -1342,6 +1359,44 @@ export default function GameUI({ onNavigate }: Props) {
                             return (
                               <div key={actIdx} className="text-xs text-stone-400 font-serif border-l-2 border-stone-700 pl-2">
                                 <span className="font-semibold text-stone-300">{npcName}</span>: {act.actionTaken} — <span className="italic">{act.outcome}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {entry.stateBadges && entry.stateBadges.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2 pt-2 border-t border-stone-800/60 animate-in fade-in slide-in-from-bottom-1 duration-300">
+                          {entry.stateBadges.map((badge, bIdx) => {
+                            const isNegative = badge.type === "hp_loss" || badge.type === "mana_loss" || badge.type === "stamina_loss" || badge.type === "gold_loss" || badge.type === "item_loss" || badge.type === "quest_failed";
+                            const isPositive = badge.type === "hp_gain" || badge.type === "mana_gain" || badge.type === "stamina_gain" || badge.type === "gold_gain" || badge.type === "item_gain" || badge.type === "quest_completed";
+                            const isLocation = badge.type === "location_move";
+                            const isStatus = badge.type === "status_gain" || badge.type === "status_loss";
+                            
+                            return (
+                              <div
+                                key={bIdx}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 shadow-sm border transition-all",
+                                  isNegative && "bg-rose-950/40 border-rose-800/50 text-rose-300",
+                                  isPositive && "bg-emerald-950/40 border-emerald-800/50 text-emerald-300",
+                                  isLocation && "bg-amber-950/40 border-amber-800/50 text-amber-300",
+                                  isStatus && "bg-purple-950/40 border-purple-800/50 text-purple-300",
+                                  !isNegative && !isPositive && !isLocation && !isStatus && "bg-stone-900/60 border-stone-700/50 text-stone-300"
+                                )}
+                              >
+                                {badge.type === "hp_loss" && <HeartCrack className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
+                                {badge.type === "hp_gain" && <Heart className="w-3.5 h-3.5 text-emerald-400 shrink-0 fill-emerald-400/20" />}
+                                {(badge.type === "mana_gain" || badge.type === "mana_loss") && <Zap className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                                {(badge.type === "stamina_gain" || badge.type === "stamina_loss") && <Activity className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                                {(badge.type === "gold_gain" || badge.type === "gold_loss") && <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                                {badge.type === "item_gain" && <PackagePlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                                {badge.type === "item_loss" && <PackageMinus className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
+                                {badge.type === "location_move" && <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                                {badge.type === "status_gain" && <AlertCircle className="w-3.5 h-3.5 text-purple-400 shrink-0" />}
+                                {badge.type === "status_loss" && <CheckCircle2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />}
+                                
+                                <span>{badge.label}</span>
                               </div>
                             );
                           })}
@@ -2019,6 +2074,13 @@ export default function GameUI({ onNavigate }: Props) {
           </div>
         </div>
       )}
+
+      {/* AI Response Inspector Modal */}
+      <AiResponseInspectorModal
+        isOpen={!!inspectingEntry}
+        onClose={() => setInspectingEntry(null)}
+        entry={inspectingEntry}
+      />
 
     </div>
   );

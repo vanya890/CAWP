@@ -9,12 +9,13 @@ import {
   toggleCompanionRecruitment,
   respawnNewPlayerInWorld
 } from "../core/engine";
-import { validateAndEnforceWorldLore } from "../core/validator";
+import { validateAndEnforceWorldLore, validateLocationsAndPlayer } from "../core/validator";
 import { autoHealPlotHoles } from "../core/reconciler";
 import { sanitizeStatDelta, sanitizeStateChanges } from "../core/sanitizer";
 import { rollD20, parseActionRolls } from "../core/dnd";
 import { retrieveRAGContext, formatRAGContextForPrompt } from "../core/rag";
 import { globalTaskManager, INITIAL_PROJECT_TASKS } from "../core/tasks";
+import { formatRaceDisplayName, resolveRace } from "../core/relational";
 import { GameState } from "../types/game";
 
 const createMockGameState = (): GameState => ({
@@ -454,6 +455,8 @@ describe("Core Engine & Anti-Hallucination Sanitizer", () => {
         preHistory: "Старая пещера, затопленная в эпоху Сдвига.",
         architecture: "Природная пещера.",
         designDetails: "Влажные стены и капающая вода.",
+        atmosphere: "Таинственный полумрак и шум прибоя",
+        pointsOfInterest: ["Светящийся алтарь", "Кристальная заводь"],
         weather: "Влажный воздух",
         connections: ["loc_tavern"]
       }]
@@ -463,10 +466,67 @@ describe("Core Engine & Anti-Hallucination Sanitizer", () => {
     const newLoc = updated.locations["loc_sunken_grotto"];
     expect(newLoc).toBeDefined();
     expect(newLoc.name).toBe("Затонувший Грот");
+    expect(newLoc.atmosphere).toBe("Таинственный полумрак и шум прибоя");
+    expect(newLoc.pointsOfInterest).toContain("Светящийся алтарь");
     expect(newLoc.visited).toBe(true);
 
     // Connected to previous location
     expect(newLoc.connections).toContain("loc_tavern");
+  });
+
+  it("formats technical and localized race identifiers into human-readable Russian race names", () => {
+    expect(formatRaceDisplayName("race_human")).toBe("Человек");
+    expect(formatRaceDisplayName("dark_elf")).toBe("Темный эльф");
+    expect(formatRaceDisplayName("high-elf")).toBe("Высший эльф");
+    expect(formatRaceDisplayName("dwarf")).toBe("Дворф");
+    expect(formatRaceDisplayName("orc")).toBe("Орк");
+    expect(formatRaceDisplayName("tiefling")).toBe("Тифлинг");
+    expect(formatRaceDisplayName("dragonborn")).toBe("Драконид");
+    expect(formatRaceDisplayName("cyborg")).toBe("Киборг");
+
+    const state = createMockGameState();
+    state.lore = {
+      id: "world_lore",
+      worldName: "Фэнтези Мир",
+      history: "",
+      preHistory: "",
+      lore: "",
+      factions: {},
+      characterRelations: "",
+      glossary: {},
+      quests: [],
+      races: [
+        { id: "race_elves", name: "Эльфы", description: "Древний народ лесов.", traits: ["Долгожители", "Магия леса"] }
+      ],
+      deities: []
+    };
+
+    const resolved = resolveRace(state, "elves");
+    expect(resolved).not.toBeNull();
+    expect(resolved!.id).toBe("race_elves");
+    expect(resolved!.name).toBe("Эльфы");
+  });
+
+  it("validates and heals generic or broken start location IDs gracefully", () => {
+    const brokenLocations: Record<string, any> = {
+      loc_tavern: {
+        id: "loc_tavern",
+        name: "Таверна",
+        description: "Шумное место.",
+        connections: []
+      }
+    };
+    const player: any = {
+      id: "player",
+      name: "Герой",
+      locationId: "p1"
+    };
+
+    const result = validateLocationsAndPlayer(brokenLocations, player);
+    expect(result.safeStartLocId).toBeDefined();
+    expect(brokenLocations[result.safeStartLocId]).toBeDefined();
+    expect(brokenLocations[result.safeStartLocId].name).toBe("Тайная тропа");
+    expect(brokenLocations[result.safeStartLocId].atmosphere).toBeDefined();
   });
 
 });

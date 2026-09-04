@@ -16,6 +16,7 @@ export interface Item {
   isEquipped?: boolean;
   quantity?: number;
   value?: number;
+  lore?: string;
 }
 
 export interface Faction {
@@ -247,6 +248,8 @@ export interface Character {
     isTitle: boolean;
     description?: string;
   }>;
+  exists?: boolean;
+  existingCharacterId?: string;
   relationshipScales?: {
     trust: number;       // Доверие: -100 to 100
     affection: number;   // Симпатия/Романтика/Любовь: -100 to 100
@@ -255,6 +258,10 @@ export interface Character {
   };
   wallet?: Record<string, number>; // Currency ID -> balance (e.g. { curr_gold_crown: 150, curr_elven_dinar: 20 })
   primaryCurrencyId?: string;
+  occupation?: string;
+  role?: string;
+  shopLocationId?: string; // Foreign Key to establishment Location if running a store/building
+  isStreetVendor?: boolean; // True if selling items directly on street without an establishment building
 }
 
 export interface Equipment {
@@ -282,6 +289,7 @@ export interface Location {
   preHistory?: string;
   architecture?: string; // Architectural style and predominant materials
   designDetails?: string; // Specific design choices, sensory details or spooky features
+  atmosphere?: string; // Dominant sensory and psychological tone
   weather?: string; // e.g. "Ясное небо", "Пепельная буря", "Дождь из пыльцы фей"
   weatherEffect?: string;
   laws?: string[]; // e.g. ["Запрещено ношение открытого оружия", "Магия крови карается казнью"]
@@ -296,6 +304,9 @@ export interface Location {
   dangerLevel?: string;
   securityLevel?: string;
   shopIds?: string[]; // IDs of shops, banks, and merchant stalls in this location
+  isCommercialEstablishment?: boolean; // True if this location is a building (forge, herbal shop, bank, tavern)
+  establishmentType?: "blacksmith" | "alchemy_herbal" | "bank" | "tavern_inn" | "shop_general" | "temple" | "workshop" | "street_stall" | "other";
+  ownerCharacterId?: string; // Foreign Key to owner NPC
 }
 
 export interface WorldDate {
@@ -461,8 +472,15 @@ export interface WorldLore {
   worldDangers?: string;
   commonKnowledge?: string;
   publicPreferences?: string;
-  roleplayAudit?: string;
+  roleplayAudit?: boolean;
   economy?: WorldEconomy;
+}
+
+export interface HistoryStateBadge {
+  type: "hp_loss" | "hp_gain" | "stamina_loss" | "stamina_gain" | "mana_loss" | "mana_gain" | "gold_gain" | "gold_loss" | "status_gain" | "status_loss" | "item_gain" | "item_loss" | "location_move" | "quest_offered" | "quest_completed" | "quest_failed";
+  label: string;
+  sublabel?: string;
+  diff?: string | number;
 }
 
 export interface HistoryEntry {
@@ -476,11 +494,14 @@ export interface HistoryEntry {
   timestamp: number;
   hiddenRolls?: string[];
   locationName?: string;
+  stateBadges?: HistoryStateBadge[];
   npcAutonomousActions?: Array<{
     npcId: string;
     actionTaken: string;
     outcome: string;
   }>;
+  rawAiResponse?: any;
+  unusedFields?: string[];
 }
 
 export type Difficulty = "easy" | "normal" | "hard";
@@ -646,11 +667,13 @@ export interface ActionResult {
   narrative: string;
   narrativeBlocks?: NarrativeBlock[];
   callToAction?: string;
-  roleplayAudit?: string;
+  roleplayAudit?: boolean;
   isGameOver?: boolean;
   gameOverReason?: string;
   hiddenRolls?: string[];
   requestedSkillChecks?: Array<{ skill: string; dc: number; reason?: string }>;
   stateChanges?: ActionStateChanges;
   suggestedActions?: string[];
+  _unusedFields?: string[];
+  _modelMeta?: any;
 }

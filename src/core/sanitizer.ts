@@ -1,5 +1,6 @@
-import { ActionStateChanges, GameState } from "../types/game";
+import { ActionStateChanges, GameState, Location } from "../types/game";
 import { logger } from "../utils/logger";
+import { formatRaceDisplayName, sanitizeRace, sanitizeGender, sanitizeTitleOrName, repairEntityIdentity, deduplicateLocationNames, findMatchingExistingCharacter } from "./relational";
 
 /**
  * Sanitizes numeric stat mutations to prevent AI hallucinated astronomical numbers (e.g. 5,000,000,000 HP).
@@ -75,15 +76,28 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
         }
         return true;
       })
-      .map((item: any) => ({
-        id: item.id || `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: String(item.name).slice(0, 60),
-        description: String(item.description || "").slice(0, 300),
-        type: ["weapon", "armor", "consumable", "quest", "tool", "misc"].includes(item.type) ? item.type : "misc",
-        equipSlot: item.equipSlot,
-        effects: typeof item.effects === "object" && item.effects ? item.effects : {},
-        ownerId: currentState.player.id,
-      }));
+      .map((item: any) => {
+        const itemId = item.id || `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const rawName = sanitizeTitleOrName(item.name, 5, 60, "Предмет");
+        const { name: cleanName, description: cleanDesc } = repairEntityIdentity({
+          id: itemId,
+          name: rawName,
+          description: item.description,
+          type: "item",
+          worldName: currentState.lore?.worldName,
+          isRussian: true
+        });
+
+        return {
+          id: itemId,
+          name: cleanName,
+          description: String(cleanDesc).slice(0, 400),
+          type: ["weapon", "armor", "consumable", "quest", "tool", "misc"].includes(item.type) ? item.type : "misc",
+          equipSlot: item.equipSlot,
+          effects: typeof item.effects === "object" && item.effects ? item.effects : {},
+          ownerId: currentState.player.id,
+        };
+      });
   }
 
   // 4. Inventory items removed
@@ -133,7 +147,7 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
         id: prop.id || `prop_trans_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         targetLocationId: prop.targetLocationId.trim(),
         targetLocationName: typeof prop.targetLocationName === "string" && prop.targetLocationName.trim()
-          ? prop.targetLocationName.trim()
+          ? sanitizeTitleOrName(prop.targetLocationName.trim(), 5, 60, "Новая локация")
           : (currentState.locations[prop.targetLocationId.trim()]?.name || "Новая локация"),
         proposalText: typeof prop.proposalText === "string" && prop.proposalText.trim()
           ? prop.proposalText.trim()
@@ -142,7 +156,7 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
           ? prop.accompanyingCharacterIds.filter((id: any): id is string => typeof id === "string" && id.trim().length > 0)
           : undefined,
         accompanyingCharacterNames: Array.isArray(prop.accompanyingCharacterNames)
-          ? prop.accompanyingCharacterNames.filter((n: any): n is string => typeof n === "string" && n.trim().length > 0)
+          ? prop.accompanyingCharacterNames.filter((n: any): n is string => typeof n === "string" && n.trim().length > 0).map(n => sanitizeTitleOrName(n, 4, 50))
           : undefined,
         isForced: Boolean(prop.isForced),
         forcedReason: typeof prop.forcedReason === "string" ? prop.forcedReason.slice(0, 300) : undefined
@@ -157,18 +171,56 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
       locChanges.descriptionUpdate = changes.locationChanges.descriptionUpdate;
     }
     if (Array.isArray(changes.locationChanges.charactersAdded)) {
-      locChanges.charactersAdded = changes.locationChanges.charactersAdded
-        .filter((c: any) => {
-          if (!c || typeof c !== "object" || typeof c.name !== "string") {
-            logger.error(`[ERROR in Action/Characters] Invalid character added to location:`, c);
-            return false;
+      const addedList: any[] = [];
+      for (const c of changes.locationChanges.charactersAdded) {
+        if (!c || typeof c !== "object" || typeof c.name !== "string") {
+          logger.error(`[ERROR in Action/Characters] Invalid character added to location:`, c);
+          continue;
+        }
+
+        // Check if character already exists in state via existence flag or relational resolver
+        const matchedExisting = findMatchingExistingCharacter(currentState, c);
+        if (c.exists === true || matchedExisting) {
+          const resolvedId = matchedExisting ? matchedExisting.id : (c.existingCharacterId || c.id);
+          logger.info(`[SANITIZER/NPC_DEDUPLICATION] Recognized existing character '${c.name}' -> ID: '${resolvedId}'. Preventing duplicate spawn.`);
+          
+          // Ensure memory update is registered if AI gave new context memory
+          if (c.contextMemory && resolvedId) {
+            if (!changes.characterMemoryUpdates) changes.characterMemoryUpdates = [];
+            changes.characterMemoryUpdates.push({
+              characterId: resolvedId,
+              newMemory: String(c.contextMemory).slice(0, 1000)
+            });
           }
-          return true;
-        })
-        .map((c: any) => ({
-          id: c.id || `char_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          name: String(c.name).slice(0, 60),
-          description: String(c.description || "").slice(0, 800),
+          // Do not spawn duplicate entry in charactersAdded
+          continue;
+        }
+
+        const charId = c.id || `char_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const rawName = sanitizeTitleOrName(c.name, 4, 50, "Персонаж");
+        const { name: cleanName, description: cleanDesc } = repairEntityIdentity({
+          id: charId,
+          name: rawName,
+          description: c.description,
+          type: "character",
+          worldName: currentState.lore?.worldName,
+          isRussian: true
+        });
+
+        const { cleanRace, extractedNarrative } = sanitizeRace(c.race);
+        const { cleanGender, extractedArchetype } = sanitizeGender(c.gender);
+        let finalCharDesc = String(cleanDesc || "").slice(0, 800);
+        if (extractedNarrative && !finalCharDesc.includes(extractedNarrative)) {
+          finalCharDesc = finalCharDesc ? `${finalCharDesc}\n${extractedNarrative}` : extractedNarrative;
+        }
+        if (extractedArchetype && !finalCharDesc.includes(extractedArchetype)) {
+          finalCharDesc = finalCharDesc ? `${finalCharDesc}\n${extractedArchetype}` : extractedArchetype;
+        }
+
+        addedList.push({
+          id: charId,
+          name: cleanName,
+          description: finalCharDesc,
           backstory: typeof c.backstory === "object" ? {
             chapter1_origins: String(c.backstory.chapter1_origins || "").slice(0, 1500),
             chapter2_turningPoint: String(c.backstory.chapter2_turningPoint || "").slice(0, 1500),
@@ -179,8 +231,8 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
           visualQuirks: String(c.visualQuirks || "").slice(0, 600),
           plotRelevance: String(c.plotRelevance || "").slice(0, 600),
           currentAgenda: String(c.currentAgenda || "").slice(0, 600),
-          race: String(c.race || "Человек").slice(0, 50),
-          gender: String(c.gender || "Мужской"),
+          race: cleanRace,
+          gender: cleanGender,
           bodyType: String(c.bodyType || "Атлетическое"),
           eyeColor: String(c.eyeColor || ""),
           hairColor: String(c.hairColor || ""),
@@ -188,13 +240,13 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
           clothing: String(c.clothing || ""),
           faction: c.faction,
           stats: c.stats || { hp: 50 },
-          statuses: Array.isArray(c.statuses) ? c.statuses : [],
+          statuses: Array.isArray(c.statuses) ? c.statuses.map((s: any) => sanitizeTitleOrName(s, 3, 40)) : [],
           contextMemory: String(c.contextMemory || ""),
           locationId: currentState.player.locationId,
           isAlive: true,
           aliases: Array.isArray(c.aliases) 
             ? c.aliases.map((a: any) => ({
-                name: String(a.name || "").slice(0, 60),
+                name: sanitizeTitleOrName(String(a.name || ""), 4, 50),
                 isTitle: !!a.isTitle,
                 description: a.description ? String(a.description).slice(0, 200) : undefined
               }))
@@ -205,7 +257,9 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
             respect: typeof c.relationshipScales.respect === "number" ? c.relationshipScales.respect : 0,
             hostility: typeof c.relationshipScales.hostility === "number" ? c.relationshipScales.hostility : 0,
           } : { trust: 0, affection: 0, respect: 0, hostility: 0 }
-        }));
+        });
+      }
+      locChanges.charactersAdded = addedList;
     }
     if (Array.isArray(changes.locationChanges.charactersRemoved)) {
       locChanges.charactersRemoved = changes.locationChanges.charactersRemoved
@@ -220,14 +274,27 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
           }
           return true;
         })
-        .map((i: any) => ({
-          id: i.id || `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          name: String(i.name).slice(0, 60),
-          description: String(i.description || "").slice(0, 300),
-          type: i.type || "misc",
-          effects: i.effects || {},
-          locationId: currentState.player.locationId
-        }));
+        .map((i: any) => {
+          const itemId = i.id || `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const rawName = sanitizeTitleOrName(i.name, 5, 60, "Предмет");
+          const { name: cleanName, description: cleanDesc } = repairEntityIdentity({
+            id: itemId,
+            name: rawName,
+            description: i.description,
+            type: "item",
+            worldName: currentState.lore?.worldName,
+            isRussian: true
+          });
+
+          return {
+            id: itemId,
+            name: cleanName,
+            description: String(cleanDesc).slice(0, 400),
+            type: i.type || "misc",
+            effects: i.effects || {},
+            locationId: currentState.player.locationId
+          };
+        });
     }
     if (Array.isArray(changes.locationChanges.itemsRemoved)) {
       locChanges.itemsRemoved = changes.locationChanges.itemsRemoved
@@ -289,33 +356,40 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
         }
         return true;
       })
-      .map((u: any) => ({
-        characterId: u.characterId,
-        name: u.name ? String(u.name).slice(0, 80) : undefined,
-        race: u.race ? String(u.race).slice(0, 50) : undefined,
-        description: u.description ? String(u.description).slice(0, 600) : undefined,
-        appearance: u.appearance ? String(u.appearance).slice(0, 600) : undefined,
-        personalityArchetype: u.personalityArchetype ? String(u.personalityArchetype).slice(0, 100) : undefined,
-        personalityNuances: u.personalityNuances ? String(u.personalityNuances).slice(0, 600) : undefined,
-        secretAgenda: u.secretAgenda ? String(u.secretAgenda).slice(0, 600) : undefined,
-        visualQuirks: u.visualQuirks ? String(u.visualQuirks).slice(0, 600) : undefined,
-        plotRelevance: u.plotRelevance ? String(u.plotRelevance).slice(0, 600) : undefined,
-        currentAgenda: u.currentAgenda ? String(u.currentAgenda).slice(0, 600) : undefined,
-        relationshipStatus: u.relationshipStatus ? String(u.relationshipStatus).slice(0, 50) : undefined,
-        aliases: Array.isArray(u.aliases)
-          ? u.aliases.map((a: any) => ({
-              name: String(a.name || "").slice(0, 60),
-              isTitle: !!a.isTitle,
-              description: a.description ? String(a.description).slice(0, 200) : undefined
-            }))
-          : undefined,
-        relationshipScales: u.relationshipScales ? {
-          trust: typeof u.relationshipScales.trust === "number" ? u.relationshipScales.trust : 0,
-          affection: typeof u.relationshipScales.affection === "number" ? u.relationshipScales.affection : 0,
-          respect: typeof u.relationshipScales.respect === "number" ? u.relationshipScales.respect : 0,
-          hostility: typeof u.relationshipScales.hostility === "number" ? u.relationshipScales.hostility : 0,
-        } : undefined
-      }));
+      .map((u: any) => {
+        const { cleanRace, extractedNarrative } = u.race ? sanitizeRace(u.race) : { cleanRace: undefined, extractedNarrative: undefined };
+        let charDesc = u.description ? String(u.description).slice(0, 600) : undefined;
+        if (extractedNarrative) {
+          charDesc = charDesc ? `${charDesc}\n${extractedNarrative}` : extractedNarrative;
+        }
+        return {
+          characterId: u.characterId,
+          name: u.name ? String(u.name).slice(0, 80) : undefined,
+          race: cleanRace,
+          description: charDesc,
+          appearance: u.appearance ? String(u.appearance).slice(0, 600) : undefined,
+          personalityArchetype: u.personalityArchetype ? String(u.personalityArchetype).slice(0, 100) : undefined,
+          personalityNuances: u.personalityNuances ? String(u.personalityNuances).slice(0, 600) : undefined,
+          secretAgenda: u.secretAgenda ? String(u.secretAgenda).slice(0, 600) : undefined,
+          visualQuirks: u.visualQuirks ? String(u.visualQuirks).slice(0, 600) : undefined,
+          plotRelevance: u.plotRelevance ? String(u.plotRelevance).slice(0, 600) : undefined,
+          currentAgenda: u.currentAgenda ? String(u.currentAgenda).slice(0, 600) : undefined,
+          relationshipStatus: u.relationshipStatus ? String(u.relationshipStatus).slice(0, 50) : undefined,
+          aliases: Array.isArray(u.aliases)
+            ? u.aliases.map((a: any) => ({
+                name: String(a.name || "").slice(0, 60),
+                isTitle: !!a.isTitle,
+                description: a.description ? String(a.description).slice(0, 200) : undefined
+              }))
+            : undefined,
+          relationshipScales: u.relationshipScales ? {
+            trust: typeof u.relationshipScales.trust === "number" ? u.relationshipScales.trust : 0,
+            affection: typeof u.relationshipScales.affection === "number" ? u.relationshipScales.affection : 0,
+            respect: typeof u.relationshipScales.respect === "number" ? u.relationshipScales.respect : 0,
+            hostility: typeof u.relationshipScales.hostility === "number" ? u.relationshipScales.hostility : 0,
+          } : undefined
+        };
+      });
   }
 
   // 9. NPC Stats changes
@@ -349,6 +423,9 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
 
   // 12. Discovered Locations
   if (Array.isArray(changes.discoveredLocations)) {
+    const existingLocations = currentState.locations || {};
+    const existingNames = new Set(Object.values(existingLocations).map(l => (l?.name || "").toLowerCase()));
+
     safe.discoveredLocations = changes.discoveredLocations
       .filter((loc: any) => {
         if (!loc || typeof loc !== "object" || typeof loc.id !== "string" || typeof loc.name !== "string") {
@@ -357,17 +434,40 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
         }
         return true;
       })
-      .map((loc: any) => ({
-        id: String(loc.id).slice(0, 50),
-        name: String(loc.name).slice(0, 80),
-        description: String(loc.description || "").slice(0, 1500),
-        preHistory: String(loc.preHistory || "").slice(0, 800),
-        architecture: String(loc.architecture || "").slice(0, 600),
-        designDetails: String(loc.designDetails || "").slice(0, 600),
-        weather: loc.weather ? String(loc.weather).slice(0, 80) : undefined,
-        connections: Array.isArray(loc.connections) ? loc.connections.map((c: any) => String(c)) : [currentState.player.locationId],
-        visited: true
-      }));
+      .map((loc: any) => {
+        const locId = String(loc.id).slice(0, 50);
+        let rawName = sanitizeTitleOrName(loc.name, 5, 60, "Новая локация");
+        
+        // Enforce uniqueness against existing locations
+        if (existingNames.has(rawName.toLowerCase()) && !existingLocations[locId]) {
+          const suffix = loc.atmosphere ? `: ${sanitizeTitleOrName(loc.atmosphere, 3, 25)}` : " (Сектор)";
+          rawName = sanitizeTitleOrName(`${rawName}${suffix}`, 6, 65, rawName);
+        }
+        existingNames.add(rawName.toLowerCase());
+
+        const { name: cleanName, description: cleanDesc } = repairEntityIdentity({
+          id: locId,
+          name: rawName,
+          description: loc.description,
+          type: "location",
+          worldName: currentState.lore?.worldName,
+          isRussian: true
+        });
+
+        return {
+          id: locId,
+          name: cleanName,
+          description: String(cleanDesc).slice(0, 1500),
+          preHistory: String(loc.preHistory || "").slice(0, 800),
+          architecture: String(loc.architecture || "").slice(0, 600),
+          designDetails: String(loc.designDetails || "").slice(0, 600),
+          atmosphere: loc.atmosphere ? sanitizeTitleOrName(loc.atmosphere, 5, 60) : undefined,
+          pointsOfInterest: Array.isArray(loc.pointsOfInterest) ? loc.pointsOfInterest.map((p: any) => sanitizeTitleOrName(p, 6, 70)) : undefined,
+          weather: loc.weather ? sanitizeTitleOrName(loc.weather, 4, 50) : undefined,
+          connections: Array.isArray(loc.connections) ? loc.connections.map((c: any) => String(c)) : [currentState.player.locationId],
+          visited: true
+        };
+      });
   }
 
   // 13. Weather changes
@@ -375,7 +475,7 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
     if (typeof changes.weatherChanges.weather === "string") {
       safe.weatherChanges = {
         locationId: changes.weatherChanges.locationId || currentState.player.locationId,
-        weather: String(changes.weatherChanges.weather).slice(0, 100),
+        weather: sanitizeTitleOrName(changes.weatherChanges.weather, 4, 50),
         weatherEffect: changes.weatherChanges.weatherEffect ? String(changes.weatherChanges.weatherEffect).slice(0, 200) : undefined
       };
     } else {
@@ -393,25 +493,38 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
         }
         return true;
       })
-      .map((q: any) => ({
-        id: String(q.id || q.title).slice(0, 60),
-        title: String(q.title || "Новое поручение").slice(0, 100),
-        description: String(q.description || "").slice(0, 800),
-        type: q.type === "main" ? "main" : "side",
-        category: ["main", "faction", "side", "bounty", "misc", "daedric"].includes(q.category) ? q.category : "side",
-        status: "offered",
-        currentStage: typeof q.currentStage === "number" ? q.currentStage : 10,
-        stages: Array.isArray(q.stages) ? q.stages : undefined,
-        objectives: Array.isArray(q.objectives) ? q.objectives : undefined,
-        giverId: q.giverId ? String(q.giverId).slice(0, 60) : undefined,
-        giverName: q.giverName ? String(q.giverName).slice(0, 60) : undefined,
-        locationId: q.locationId ? String(q.locationId).slice(0, 60) : undefined,
-        targetLocationId: q.targetLocationId ? String(q.targetLocationId).slice(0, 60) : undefined,
-        targetNpcId: q.targetNpcId ? String(q.targetNpcId).slice(0, 60) : undefined,
-        targetItemId: q.targetItemId ? String(q.targetItemId).slice(0, 60) : undefined,
-        reward: q.reward ? String(q.reward).slice(0, 200) : undefined,
-        rewards: typeof q.rewards === "object" ? q.rewards : undefined
-      }));
+      .map((q: any) => {
+        const questId = String(q.id || q.title).slice(0, 60);
+        const rawTitle = sanitizeTitleOrName(q.title || "Новое поручение", 7, 70, "Новое поручение");
+        const { name: cleanTitle, description: cleanDesc } = repairEntityIdentity({
+          id: questId,
+          name: rawTitle,
+          description: q.description,
+          type: "quest",
+          worldName: currentState.lore?.worldName,
+          isRussian: true
+        });
+
+        return {
+          id: questId,
+          title: cleanTitle,
+          description: String(cleanDesc).slice(0, 800),
+          type: q.type === "main" ? "main" : "side",
+          category: ["main", "faction", "side", "bounty", "misc", "daedric"].includes(q.category) ? q.category : "side",
+          status: "offered",
+          currentStage: typeof q.currentStage === "number" ? q.currentStage : 10,
+          stages: Array.isArray(q.stages) ? q.stages : undefined,
+          objectives: Array.isArray(q.objectives) ? q.objectives : undefined,
+          giverId: q.giverId ? String(q.giverId).slice(0, 60) : undefined,
+          giverName: q.giverName ? sanitizeTitleOrName(q.giverName, 4, 50) : undefined,
+          locationId: q.locationId ? String(q.locationId).slice(0, 60) : undefined,
+          targetLocationId: q.targetLocationId ? String(q.targetLocationId).slice(0, 60) : undefined,
+          targetNpcId: q.targetNpcId ? String(q.targetNpcId).slice(0, 60) : undefined,
+          targetItemId: q.targetItemId ? String(q.targetItemId).slice(0, 60) : undefined,
+          reward: q.reward ? String(q.reward).slice(0, 200) : undefined,
+          rewards: typeof q.rewards === "object" ? q.rewards : undefined
+        };
+      });
   }
 
   // 14.1 Quest updates & stage progress
@@ -426,7 +539,7 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
       })
       .map((q: any) => ({
         id: String(q.id || q.title).slice(0, 60),
-        title: q.title ? String(q.title).slice(0, 100) : undefined,
+        title: q.title ? sanitizeTitleOrName(q.title, 7, 70) : undefined,
         description: q.description ? String(q.description).slice(0, 800) : undefined,
         type: q.type === "main" ? "main" : "side",
         category: ["main", "faction", "side", "bounty", "misc", "daedric"].includes(q.category) ? q.category : undefined,
@@ -445,8 +558,8 @@ export function sanitizeStateChanges(changes: any, currentState: GameState): Act
     safe.glossaryEntriesAdded = changes.glossaryEntriesAdded
       .filter((e: any) => typeof e.term === "string" && typeof e.definition === "string")
       .map((e: any) => ({
-        term: e.term.slice(0, 60),
-        definition: e.definition.slice(0, 400)
+        term: sanitizeTitleOrName(e.term, 4, 50),
+        definition: String(e.definition).slice(0, 400)
       }));
   }
 
