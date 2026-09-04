@@ -5,6 +5,7 @@ import { createServer as createViteServer } from "vite";
 import { worldGenGeminiSchema, actionResGeminiSchema, enrichCharacterGeminiSchema, enrichFactionGeminiSchema, enrichLocationGeminiSchema, enrichLoreGeminiSchema } from "./src/schemas/aiSchemas";
 import { getCharacterActiveStatusEffects, checkCharacterRestrictions } from "./src/core/statusEffects";
 import { evaluateActionDiceRoll, rollD20 } from "./src/core/dnd";
+import { logGeminiDiagnosticError } from "./src/utils/geminiDiagnostics";
 
 const app = express();
 app.use(express.json({ limit: "50mb" }));
@@ -509,10 +510,10 @@ async function generateWithGemini(
   const normalizedPreferred = normalizeGeminiModel(preferredModel);
   const fallbackModels = [
     normalizedPreferred,
-    "gemini-2.5-flash",
     "gemini-3.8-flash",
     "gemini-flash-latest",
-    "gemini-3.1-flash-lite"
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash"
   ].filter((m, i, arr) => arr.indexOf(m) === i); // deduplicate
 
   let lastError: any = null;
@@ -525,14 +526,20 @@ async function generateWithGemini(
     for (let retry = 0; retry < maxRetries; retry++) {
       try {
         console.log(`[GEMINI] (Model ${mIdx + 1}/${fallbackModels.length}, attempt ${retry + 1}) Generating with model: ${model}...`);
+        
+        const configObj: any = {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema,
+        };
+        if (model.includes("2.5")) {
+          configObj.thinkingConfig = { thinkingBudget: 0 };
+        }
+
         const response = await ai.models.generateContent({
           model,
           contents,
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-            responseSchema,
-          }
+          config: configObj
         });
         const text = response.text?.trim();
         if (!text) {
@@ -552,41 +559,39 @@ async function generateWithGemini(
         return parsed;
       } catch (err: any) {
         lastError = err;
-        const errMsg = String(err?.message || err).toLowerCase();
-        console.warn(`[GEMINI] Model ${model} failed (attempt ${retry + 1}):`, err?.message || err);
+        const parsedErr = logGeminiDiagnosticError(
+          "GEMINI GEN",
+          model,
+          retry + 1,
+          maxRetries,
+          err,
+          { prompt: contents, systemInstruction, responseSchema }
+        );
 
         if (model === normalizedPreferred && !preferredModelError) {
-          preferredModelError = err?.message || String(err);
+          preferredModelError = parsedErr.cleanMessage || String(err);
         }
 
-        // If quota / 429 error (e.g. limit 0 on free tier for gemini-3.1-pro), immediately switch to next fallback model
-        if (
-          errMsg.includes("quota") || 
-          errMsg.includes("429") || 
-          errMsg.includes("resource_exhausted") || 
-          errMsg.includes("rate-limits")
-        ) {
+        // If quota / 429 error, immediately switch to next fallback model
+        if (parsedErr.isQuotaOrRateLimit) {
           console.warn(`[GEMINI] Quota exhausted or rate limited on ${model}. Switching to fallback model...`);
           break;
         }
 
+        // If invalid argument (400), log diagnostic and switch to next fallback model
+        if (parsedErr.isInvalidArgument) {
+          console.warn(`[GEMINI] Invalid argument error encountered on model ${model}. Switching to fallback model...`);
+          break;
+        }
+
         // If model not found or unsupported, switch immediately to next fallback model
-        if (errMsg.includes("not found") || errMsg.includes("404") || errMsg.includes("unsupported")) {
+        if (parsedErr.isModelNotFound) {
           console.warn(`[GEMINI] Model ${model} not found or unsupported. Switching to fallback model...`);
           break;
         }
 
         // Transient network/fetch error or overloaded 503: retry with delay before moving to fallback model
-        if (
-          retry < maxRetries - 1 && (
-            errMsg.includes("fetch failed") || 
-            errMsg.includes("network") || 
-            errMsg.includes("econnreset") || 
-            errMsg.includes("etimedout") || 
-            errMsg.includes("overloaded") || 
-            errMsg.includes("503")
-          )
-        ) {
+        if (retry < maxRetries - 1 && parsedErr.isTransientNetworkOrServer) {
           console.log("[GEMINI] Transient network issue encountered. Retrying in 1.5s...");
           await new Promise(resolve => setTimeout(resolve, 1500));
           continue;
@@ -616,10 +621,10 @@ async function generateWithGeminiStream(
   const normalizedPreferred = normalizeGeminiModel(preferredModel);
   const fallbackModels = [
     normalizedPreferred,
-    "gemini-2.5-flash",
     "gemini-3.8-flash",
     "gemini-flash-latest",
-    "gemini-3.1-flash-lite"
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash"
   ].filter((m, i, arr) => arr.indexOf(m) === i);
 
   let lastError: any = null;
@@ -633,14 +638,19 @@ async function generateWithGeminiStream(
       try {
         console.log(`[GEMINI STREAM] (Model ${mIdx + 1}/${fallbackModels.length}, attempt ${retry + 1}) Streaming with model: ${model}...`);
         
+        const configObj: any = {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema,
+        };
+        if (model.includes("2.5")) {
+          configObj.thinkingConfig = { thinkingBudget: 0 };
+        }
+
         const responseStream = await ai.models.generateContentStream({
           model,
           contents,
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-            responseSchema,
-          }
+          config: configObj
         });
 
         let fullText = "";
@@ -670,38 +680,35 @@ async function generateWithGeminiStream(
         return parsed;
       } catch (err: any) {
         lastError = err;
-        const errMsg = String(err?.message || err).toLowerCase();
-        console.warn(`[GEMINI STREAM] Model ${model} failed (attempt ${retry + 1}):`, err?.message || err);
+        const parsedErr = logGeminiDiagnosticError(
+          "GEMINI STREAM",
+          model,
+          retry + 1,
+          maxRetries,
+          err,
+          { prompt: contents, systemInstruction, responseSchema }
+        );
 
         if (model === normalizedPreferred && !preferredModelError) {
-          preferredModelError = err?.message || String(err);
+          preferredModelError = parsedErr.cleanMessage || String(err);
         }
 
-        if (
-          errMsg.includes("quota") || 
-          errMsg.includes("429") || 
-          errMsg.includes("resource_exhausted") || 
-          errMsg.includes("rate-limits")
-        ) {
+        if (parsedErr.isQuotaOrRateLimit) {
           console.warn(`[GEMINI STREAM] Quota exhausted or rate limited on ${model}. Switching to fallback model...`);
           break;
         }
 
-        if (errMsg.includes("not found") || errMsg.includes("404") || errMsg.includes("unsupported")) {
+        if (parsedErr.isInvalidArgument) {
+          console.warn(`[GEMINI STREAM] Invalid argument error encountered on model ${model}. Switching to fallback model...`);
+          break;
+        }
+
+        if (parsedErr.isModelNotFound) {
           console.warn(`[GEMINI STREAM] Model ${model} not found or unsupported. Switching to fallback model...`);
           break;
         }
 
-        if (
-          retry < maxRetries - 1 && (
-            errMsg.includes("fetch failed") || 
-            errMsg.includes("network") || 
-            errMsg.includes("econnreset") || 
-            errMsg.includes("etimedout") || 
-            errMsg.includes("overloaded") || 
-            errMsg.includes("503")
-          )
-        ) {
+        if (retry < maxRetries - 1 && parsedErr.isTransientNetworkOrServer) {
           console.log("[GEMINI STREAM] Transient network issue encountered. Retrying in 1.5s...");
           await new Promise(resolve => setTimeout(resolve, 1500));
           continue;
@@ -925,10 +932,7 @@ function localizeAndTranslateSchema(schema: any, isRussian: boolean, translateKe
     } else if (k === "required" && Array.isArray(v)) {
       out.required = v.map(reqKey => (isRussian && translateKeys) ? (SCHEMA_KEY_TRANSLATIONS_RU[reqKey] || reqKey) : reqKey);
     } else if (k === "description" && typeof v === "string") {
-      let suffix = isRussian 
-        ? " (ОБЯЗАТЕЛЬНО пиши весь текст исключительно на русском языке, подробно, художественно и без английских слов. Названия, имена, описания — всё строго на русском!)"
-        : " (REQUIRED: write all text strictly in English, in a highly detailed, immersive, and atmospheric way.)";
-      out[k] = v + suffix;
+      out[k] = v;
     } else if (typeof v === "object" && v !== null) {
       out[k] = localizeAndTranslateSchema(v, isRussian, translateKeys);
     } else {
@@ -1472,6 +1476,7 @@ app.post("/api/generate/action", async (req, res) => {
     const playerEquip = gameState.player?.equipment || {};
     const dateStr = gameState.worldDate ? `${gameState.worldDate.day} ${gameState.worldDate.monthName}, ${gameState.worldDate.year} г. (${gameState.worldDate.era}), Время: ${gameState.worldDate.timeOfDay} (${gameState.worldDate.hour}:00)` : "Неизвестное время";
     const isEn = config?.language === "en";
+    const isRussian = !isEn;
     const ageRating = config?.ageRating || "16+";
     const difficulty = config?.difficulty || "normal";
     let ageGuidelines = "Atmosphere: Standard classic RPG adventure (16+). Rich intrigue, fantasy action and realistic consequences.";
@@ -1590,6 +1595,7 @@ ${ragContext ? `\nLore Reference:\n${ragContext}\n` : ""}
 
 Player's Action: "${action}"
 Language: ${isEn ? "English" : "Russian"}
+${isRussian ? "CRITICAL LANGUAGE MANDATE: ALL generated text (narrative, dialogue, descriptions, names, lore, everything) MUST be STRICTLY in RUSSIAN. Do NOT output English words." : "CRITICAL LANGUAGE MANDATE: ALL generated text MUST be in English."}
 Age Rating Guideline: ${ageGuidelines}
 Difficulty Setting: ${difficultyGuidelines}
 
@@ -1657,7 +1663,6 @@ Respond with:
       res.write(JSON.stringify({ type: "token", count: estimatedTokens }) + "\n");
     };
 
-    const isRussian = !isEn;
     const isCustomProvider = config?.provider === "custom";
     const targetActionSchema = localizeAndTranslateSchema(actionResGeminiSchema, isRussian, isCustomProvider);
     const targetActionJsonSchema = convertGenAiSchemaToJsonSchema(targetActionSchema);
@@ -2043,6 +2048,7 @@ app.post("/api/generate/enrich-entity", async (req, res) => {
     }
 
     const isEn = config?.language === "en";
+    const isRussian = !isEn;
 
     let prompt = `You are an elite master RPG world-builder, Dungeon Master, and novelist.
 Your task is to generate extremely detailed, consistent, and highly immersive lore details for a newly discovered ${entityType} in our RPG world.
@@ -2150,7 +2156,6 @@ Ensure these details strictly match the world setting: "${gameState.lore?.worldN
       return res.status(400).json({ error: `Invalid entityType: ${entityType}` });
     }
 
-    const isRussian = !isEn;
     const isCustomProvider = config?.provider === "custom";
     selectedSchema = localizeAndTranslateSchema(selectedSchema, isRussian, isCustomProvider);
     selectedJsonSchema = convertGenAiSchemaToJsonSchema(selectedSchema);

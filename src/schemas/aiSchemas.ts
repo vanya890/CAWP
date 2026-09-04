@@ -620,7 +620,7 @@ export const actionResGeminiSchema = {
         type: Type.OBJECT,
         properties: {
           skill: { type: Type.STRING, description: "Skill name (e.g. Stealth, Strength, Persuasion)" },
-          dc: { type: Type.NUMBER, description: "Difficulty Class (e.g. 10, 15, 20)" },
+          dc: { type: Type.INTEGER, description: "Difficulty Class (e.g. 10, 15, 20)" },
           reason: { type: Type.STRING, description: "Why this check is needed" }
         },
         required: ["skill", "dc"]
@@ -749,66 +749,21 @@ export const actionResGeminiSchema = {
             },
             charactersAdded: {
               type: Type.ARRAY,
+              description: "New characters entering this location",
               items: {
                 type: Type.OBJECT,
                 properties: {
                   id: { type: Type.STRING },
                   name: { type: Type.STRING },
-                  description: { type: Type.STRING, description: "Sensory character appearance, demeanor, behavior, clothing (3-4 sentences)." },
-                  gender: { type: Type.STRING, description: "Character gender/sex (e.g. 'Мужской', 'Женский', 'Андрогин')" },
-                  bodyType: { type: Type.STRING, description: "Character body shape/figure (e.g. 'Атлетическое', 'Хрупкое', etc.)" },
-                  eyeColor: { type: Type.STRING, description: "Character eye color (e.g. 'Карий', 'Изумрудно-зеленый', etc.)" },
-                  hairColor: { type: Type.STRING, description: "Character hair color (e.g. 'Черный', 'Платиновый блонд', etc.)" },
-                  hairLength: { type: Type.STRING, description: "Character hair length/style (e.g. 'Короткий ежик', 'Косы до плеч', etc.)" },
+                  description: { type: Type.STRING, description: "Sensory character appearance, demeanor, behavior, clothing (2-3 sentences)." },
+                  gender: { type: Type.STRING, description: "Character gender/sex" },
+                  race: { type: Type.STRING, description: "Character race" },
                   clothing: { type: Type.STRING, description: "Character clothing overview" },
-                  backstory: { 
-                    type: Type.OBJECT, 
-                    description: "Detailed, multi-chapter personal backstory and past history. MUST be extensive.",
-                    properties: {
-                      chapter1_origins: { type: Type.STRING },
-                      chapter2_turningPoint: { type: Type.STRING },
-                      chapter3_currentMotives: { type: Type.STRING }
-                    },
-                    required: ["chapter1_origins", "chapter2_turningPoint", "chapter3_currentMotives"]
-                  },
-                  personalityNuances: { type: Type.STRING },
-                  secretAgenda: { type: Type.STRING },
-                  visualQuirks: { type: Type.STRING },
-                  plotRelevance: { type: Type.STRING },
-                  currentAgenda: { type: Type.STRING },
-                  race: { type: Type.STRING, description: "Race name, e.g. 'Человек', 'Эльф', etc." },
-                  raceId: { type: Type.STRING, description: "Foreign key ID of race, e.g. 'race_elf', 'race_human'." },
-                  subRaceId: { type: Type.STRING, description: "Foreign key ID of sub-race if any." },
-                  patronDeityId: { type: Type.STRING, description: "Foreign key ID of worshipped deity in pantheon." },
-                  factionId: { type: Type.STRING, description: "Foreign key ID of faction they belong to." },
+                  faction: { type: Type.STRING, description: "Faction affiliation" },
                   locationId: { type: Type.STRING },
-                  contextMemory: { type: Type.STRING },
-                  aliases: {
-                    type: Type.ARRAY,
-                    description: "List of other names/nicknames/titles for this character",
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        name: { type: Type.STRING, description: "Nickname, title or alias" },
-                        isTitle: { type: Type.BOOLEAN, description: "True if it is an official title/office, false if it is a personal name/nickname" },
-                        description: { type: Type.STRING, description: "Context or meaning of this alias" }
-                      },
-                      required: ["name", "isTitle"]
-                    }
-                  },
-                  relationshipScales: {
-                    type: Type.OBJECT,
-                    description: "Detailed, multi-scale relationship metrics with the player. Each value is from -100 to 100.",
-                    properties: {
-                      trust: { type: Type.INTEGER, description: "Trust and loyalty. Positive means trust/loyalty, negative means skepticism/distrust." },
-                      affection: { type: Type.INTEGER, description: "Affection, romance, love. Positive means romantic/sexual interest or warm fondness, negative means physical aversion or disgust." },
-                      respect: { type: Type.INTEGER, description: "Respect, professional esteem, status recognition. Positive means respect, negative means contempt." },
-                      hostility: { type: Type.INTEGER, description: "Hostility, aggression, rivalry. Positive means hostile/combative, negative means friendly/harmonious." }
-                    },
-                    required: ["trust", "affection", "respect", "hostility"]
-                  }
+                  contextMemory: { type: Type.STRING }
                 },
-                required: ["id", "name", "description", "backstory", "race", "gender", "bodyType", "eyeColor", "hairColor", "hairLength", "clothing", "locationId", "contextMemory"]
+                required: ["id", "name", "description", "locationId"]
               }
             },
             charactersRemoved: {
@@ -880,40 +835,16 @@ export const actionResGeminiSchema = {
               characterId: { type: Type.STRING },
               name: { type: Type.STRING },
               race: { type: Type.STRING },
-              raceId: { type: Type.STRING },
-              subRaceId: { type: Type.STRING },
-              patronDeityId: { type: Type.STRING },
               faction: { type: Type.STRING },
-              factionId: { type: Type.STRING },
               description: { type: Type.STRING },
               appearance: { type: Type.STRING },
               personalityArchetype: { type: Type.STRING },
               relationshipStatus: { type: Type.STRING },
-              aliases: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    isTitle: { type: Type.BOOLEAN },
-                    description: { type: Type.STRING }
-                  },
-                  required: ["name", "isTitle"]
-                }
-              },
-              relationshipScales: {
-                type: Type.OBJECT,
-                properties: {
-                  trust: { type: Type.INTEGER },
-                  affection: { type: Type.INTEGER },
-                  respect: { type: Type.INTEGER },
-                  hostility: { type: Type.INTEGER }
-                }
-              }
+              currentAgenda: { type: Type.STRING }
             },
             required: ["characterId"]
           },
-          description: "Update core properties of existing NPCs (e.g. if they reveal their true name, race, deity, or faction)."
+          description: "Update core properties of existing NPCs (e.g. if they reveal their true name, race, or faction)."
         },
         npcStatsChanges: {
           type: Type.ARRAY,
@@ -1065,23 +996,9 @@ export const actionResGeminiSchema = {
               name: { type: Type.STRING },
               title: { type: Type.STRING },
               domain: { type: Type.STRING },
-              domains: { type: Type.ARRAY, items: { type: Type.STRING } },
               description: { type: Type.STRING },
               holySymbol: { type: Type.STRING },
-              symbol: { type: Type.STRING },
-              alignment: { type: Type.STRING },
-              cultType: { type: Type.STRING },
-              sacredAnimals: { type: Type.ARRAY, items: { type: Type.STRING } },
-              sacredColors: { type: Type.ARRAY, items: { type: Type.STRING } },
-              commandments: { type: Type.ARRAY, items: { type: Type.STRING } },
-              taboos: { type: Type.ARRAY, items: { type: Type.STRING } },
-              placesOfWorship: { type: Type.ARRAY, items: { type: Type.STRING } },
-              blessings: { type: Type.ARRAY, items: { type: Type.STRING } },
-              curses: { type: Type.ARRAY, items: { type: Type.STRING } },
-              associatedArtifacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-              alliedDeityIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-              rivalDeityIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-              followersFactionId: { type: Type.STRING }
+              alignment: { type: Type.STRING }
             },
             required: ["id", "name", "description"]
           }
@@ -1096,10 +1013,7 @@ export const actionResGeminiSchema = {
               name: { type: Type.STRING },
               description: { type: Type.STRING },
               reputationWithPlayer: { type: Type.INTEGER },
-              alignment: { type: Type.STRING },
-              laws: { type: Type.ARRAY, items: { type: Type.STRING } },
-              allies: { type: Type.ARRAY, items: { type: Type.STRING } },
-              rivals: { type: Type.ARRAY, items: { type: Type.STRING } }
+              alignment: { type: Type.STRING }
             },
             required: ["id", "name", "description"]
           }
@@ -1114,18 +1028,7 @@ export const actionResGeminiSchema = {
               name: { type: Type.STRING },
               description: { type: Type.STRING },
               physicalTraits: { type: Type.STRING },
-              culturalTraits: { type: Type.ARRAY, items: { type: Type.STRING } },
-              subRaces: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    description: { type: Type.STRING }
-                  },
-                  required: ["name", "description"]
-                }
-              }
+              culturalTraits: { type: Type.ARRAY, items: { type: Type.STRING } }
             },
             required: ["id", "name", "description"]
           }
